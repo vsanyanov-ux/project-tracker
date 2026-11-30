@@ -47,11 +47,23 @@ $COMPOSE down --remove-orphans || true
 $COMPOSE up -d --build
 
 # 5. Проверка состояния
-echo "⏳ Ожидание запуска контейнера..."
-for _ in $(seq 1 20); do
-    if curl -fsS -o /dev/null http://127.0.0.1/ 2>/dev/null; then
+# Адрес публикации берётся из APP_BIND (.env) или по умолчанию 80.
+APP_BIND="$(grep -E '^APP_BIND=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"' || true)"
+APP_BIND="${APP_BIND:-80}"
+HEALTH_PORT="${APP_BIND##*:}"
+HEALTH_HOST="${APP_BIND%%:*}"
+[ "$HEALTH_HOST" = "$APP_BIND" ] && HEALTH_HOST="0.0.0.0"
+case "$HEALTH_HOST" in
+    0.0.0.0|""|"*") HEALTH_HOST="127.0.0.1" ;;
+esac
+HEALTH_URL="http://$HEALTH_HOST:$HEALTH_PORT/"
+
+echo "⏳ Ожидание запуска контейнера ($HEALTH_URL)..."
+for _ in $(seq 1 30); do
+    if curl -fsS -o /dev/null "$HEALTH_URL" 2>/dev/null; then
         SERVER_IP="$(curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || echo '<IP-сервера>')"
-        echo "✨ Успешно! Приложение доступно: http://$SERVER_IP"
+        echo "✨ Успешно! Локально приложение отвечает на $HEALTH_URL"
+        echo "🌍 Внешний IP сервера: $SERVER_IP (порт публикации: $HEALTH_PORT)"
         $COMPOSE ps
         exit 0
     fi

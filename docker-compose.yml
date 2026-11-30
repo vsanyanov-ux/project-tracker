@@ -4,8 +4,10 @@ services:
     image: project-tracker:latest
     container_name: project-tracker
     restart: unless-stopped
+    # APP_BIND задаётся в .env: "80" для выделенного VPS
+    # или "127.0.0.1:8090" при публикации через хостовый nginx
     ports:
-      - "80:80"
+      - "${APP_BIND:-80}:80"
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
       interval: 30s

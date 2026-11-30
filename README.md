@@ -169,7 +169,30 @@ ufw enable
 
 ### Замечания
 
-- Порт публикуется в [`docker-compose.yml`](docker-compose.yml). Если 80 занят другим сервисом, используйте, например, `127.0.0.1:8080:80` и reverse-proxy на хосте.
+- Порт публикации задаётся переменной `APP_BIND` (по умолчанию `80`). Если 80 занят другим сервисом, создайте на сервере файл `.env`:
+
+  ```bash
+  APP_BIND=127.0.0.1:8090
+  ```
+
+  и опубликуйте контейнер через хостовый nginx:
+
+  ```nginx
+  server {
+      listen 80;
+      server_name tracker.example.com;
+
+      location / {
+          proxy_pass http://127.0.0.1:8090;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+      }
+  }
+  ```
+
+  Файл `.env` хранится только на сервере и не попадает в Docker-образ.
 - AI-запросы выполняются из браузера напрямую к провайдеру. Если провайдер не отдаёт CORS-заголовки, добавьте в [`nginx.conf`](nginx.conf) прокси-локации `/api/deepseek` и `/api/aitunnel` и укажите в настройках AI относительный `baseUrl`.
 - Данные пользователей хранятся в браузере (`localStorage`), поэтому при смене домена их нужно перенести через экспорт/импорт JSON.
 
