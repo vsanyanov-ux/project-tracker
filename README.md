@@ -116,6 +116,65 @@
 
 ---
 
+## 🐳 Деплой на VPS (Docker)
+
+Проект собирается в статический бандл и раздаётся через Nginx в Docker-контейнере. Бэкенд не требуется — данные хранятся в `localStorage` браузера.
+
+### Требования
+- VPS с Linux (Ubuntu 22.04+ / Debian 12+), от 1 ГБ RAM
+- Свободный порт 80
+- Git на сервере
+
+### Первичное развертывание
+
+```bash
+ssh root@<IP-сервера>
+apt update && apt install -y git
+git clone https://github.com/vsanyanov-ux/project-tracker.git /opt/project-tracker
+cd /opt/project-tracker
+bash scripts/deploy.sh
+```
+
+Скрипт [`scripts/deploy.sh`](scripts/deploy.sh) установит Docker (если его нет), соберёт образ и запустит контейнер. После завершения приложение доступно по адресу `http://<IP-сервера>`.
+
+### Обновление версии
+
+```bash
+cd /opt/project-tracker
+bash scripts/deploy.sh   # git pull + пересборка + перезапуск
+```
+
+Или вручную:
+
+```bash
+git pull --ff-only && docker compose up -d --build
+```
+
+### Полезные команды
+
+```bash
+docker compose ps                  # статус контейнера и healthcheck
+docker compose logs -f --tail=100  # логи Nginx
+docker compose down                # остановка
+docker compose up -d --build       # запуск после изменений
+```
+
+### Firewall
+
+```bash
+ufw allow 22/tcp
+ufw allow 80/tcp
+ufw enable
+```
+
+### Замечания
+
+- Порт публикуется в [`docker-compose.yml`](docker-compose.yml). Если 80 занят другим сервисом, используйте, например, `127.0.0.1:8080:80` и reverse-proxy на хосте.
+- AI-запросы выполняются из браузера напрямую к провайдеру. Если провайдер не отдаёт CORS-заголовки, добавьте в [`nginx.conf`](nginx.conf) прокси-локации `/api/deepseek` и `/api/aitunnel` и укажите в настройках AI относительный `baseUrl`.
+- Данные пользователей хранятся в браузере (`localStorage`), поэтому при смене домена их нужно перенести через экспорт/импорт JSON.
+
+---
+
 ## 📁 Структура проекта
 
 ```
@@ -166,6 +225,11 @@ project-tracker/
 │   ├── main.tsx             # Точка входа
 │   └── index.css            # Стили Tailwind CSS и стеклянные эффекты
 ├── CHANGELOG.md             # История изменений версий
+├── Dockerfile               # Multi-stage сборка (Node 22) + Nginx
+├── docker-compose.yml       # Запуск контейнера на порту 80
+├── nginx.conf               # SPA-fallback, gzip и кэширование статики
+├── scripts/
+│   └── deploy.sh            # Автоматический деплой и обновление на VPS
 ├── package.json
 ├── tsconfig.json
 └── vite.config.ts

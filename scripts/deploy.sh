@@ -1,21 +1,63 @@
 #!/bin/bash
-set -e
+# Развертывание Project Tracker на VPS.
+# Использование: bash scripts/deploy.sh
+# Требования: Linux, root или пользователь с доступом к Docker, curl, git.
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$APP_DIR"
 
 echo "🚀 [Project Tracker] Запуск развертывания на VPS..."
+echo "📁 Каталог проекта: $APP_DIR"
 
-# Проверка наличия Docker
-if ! command -v docker &> /dev/null; then
+# 1. Обновление кода из Git (если это git-репозиторий с remote)
+if [ -d .git ] && command -v git >/dev/null 2>&1 && [ -n "$(git remote)" ]; then
+    echo "🔄 Получение последних изменений из Git..."
+    git fetch --all --prune
+    if ! git pull --ff-only; then
+        echo "⚠️ Не удалось обновить код (возможно, есть локальные изменения). Продолжаем с текущей версией."
+    fi
+fi
+
+# 2. Проверка и установка Docker
+if ! command -v docker >/dev/null 2>&1; then
     echo "⚠️ Docker не найден. Устанавливаем Docker..."
     curl -fsSL https://get.docker.com | sh
+    systemctl enable --now docker 2>/dev/null || true
 fi
 
-# Проверка docker compose
-if ! docker compose version &> /dev/null; then
-    echo "⚠️ Docker Compose plugin не найден..."
+if ! docker info >/dev/null 2>&1; then
+    echo "❌ Docker daemon недоступен. Запустите: sudo systemctl start docker (или добавьте пользователя в группу docker)."
+    exit 1
 fi
 
+# 3. Определение команды Docker Compose
+if docker compose version >/dev/null 2>&1; then
+    COMPOSE="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE="docker-compose"
+else
+    echo "❌ Docker Compose не найден. Установите плагин: apt install docker-compose-plugin"
+    exit 1
+fi
+
+# 4. Сборка и запуск контейнера
 echo "📦 Сборка и запуск контейнера..."
-docker compose down || true
-docker compose up -d --build
+$COMPOSE down --remove-orphans || true
+$COMPOSE up -d --build
 
-echo "✨ Успешно! Приложение запущено и доступно на порту 80."
+# 5. Проверка состояния
+echo "⏳ Ожидание запуска контейнера..."
+for _ in $(seq 1 20); do
+    if curl -fsS -o /dev/null http://127.0.0.1/ 2>/dev/null; then
+        SERVER_IP="$(curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || echo '<IP-сервера>')"
+        echo "✨ Успешно! Приложение доступно: http://$SERVER_IP"
+        $COMPOSE ps
+        exit 0
+    fi
+    sleep 1
+done
+
+echo "❌ Контейнер запущен, но HTTP-проверка не прошла. Последние логи:"
+$COMPOSE logs --tail=50
+exit 1
