@@ -167,6 +167,25 @@ ufw allow 80/tcp
 ufw enable
 ```
 
+### Публикация на сервере с уже занятым портом 80
+
+Если на VPS уже работает хостовый nginx (другие сайты), контейнер публикуется только на localhost:
+
+```bash
+# /opt/project-tracker/.env
+APP_BIND=127.0.0.1:8090
+```
+
+Затем добавляется отдельный vhost из [`deploy/nginx-vhost.conf`](deploy/nginx-vhost.conf):
+
+```bash
+sudo cp deploy/nginx-vhost.conf /etc/nginx/sites-available/project-tracker
+sudo ln -sf /etc/nginx/sites-available/project-tracker /etc/nginx/sites-enabled/project-tracker
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Серверный блок проксирует `http://127.0.0.1:8090` и не затрагивает существующие сайты. Для доступа без собственного домена удобно использовать wildcard-DNS `nip.io`: `tracker.<IP-сервера>.nip.io`.
+
 ### Замечания
 
 - Порт публикации задаётся переменной `APP_BIND` (по умолчанию `80`). Если 80 занят другим сервисом, создайте на сервере файл `.env`:
@@ -249,8 +268,10 @@ project-tracker/
 │   └── index.css            # Стили Tailwind CSS и стеклянные эффекты
 ├── CHANGELOG.md             # История изменений версий
 ├── Dockerfile               # Multi-stage сборка (Node 22) + Nginx
-├── docker-compose.yml       # Запуск контейнера на порту 80
+├── docker-compose.yml       # Запуск контейнера (порт настраивается через APP_BIND)
 ├── nginx.conf               # SPA-fallback, gzip и кэширование статики
+├── deploy/
+│   └── nginx-vhost.conf     # Vhost хостового nginx для публикации контейнера
 ├── scripts/
 │   └── deploy.sh            # Автоматический деплой и обновление на VPS
 ├── package.json
