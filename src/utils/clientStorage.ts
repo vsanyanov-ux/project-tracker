@@ -83,6 +83,69 @@ export const sortFollowUpsDesc = (followUps?: DealFollowUp[]): DealFollowUp[] =>
 
 const CLIENTS_STORAGE_KEY = 'antigravity_clients_data_v1';
 const DEALS_STORAGE_KEY = 'antigravity_deals_data_v1';
+const DORMANT_MIGRATION_FLAG_KEY = 'antigravity_deals_migrated_dormant_v1';
+
+export const isClosedDealStage = (stage: PipelineStage): boolean => {
+  return stage === 'deal_won' || stage === 'deal_lost';
+};
+
+/**
+ * Returns the effective next follow-up date for a client.
+ * When the client has deals in the pipeline, active deals are the source of truth
+ * so stale legacy dates on Client do not override updated deal follow-ups.
+ */
+export const getEffectiveClientFollowUp = (
+  client: Client,
+  clientDeals: Deal[] = []
+): string | undefined => {
+  if (clientDeals.length === 0) {
+    return client.nextFollowUp || undefined;
+  }
+
+  const activeDeals = clientDeals.filter((d) => !isClosedDealStage(d.stage));
+  if (activeDeals.length > 0) {
+    const activeDates = activeDeals
+      .map((d) => d.nextFollowUp)
+      .filter((d): d is string => Boolean(d))
+      .sort();
+    return activeDates[0];
+  }
+
+  // All deals for this client are closed (won or lost).
+  if (clientDeals.every((d) => d.stage === 'deal_lost')) {
+    return undefined;
+  }
+
+  if (!client.nextFollowUp) {
+    return undefined;
+  }
+
+  // Ignore legacy client.nextFollowUp if it matches a closed deal or predates the deal closure.
+  if (clientDeals.some((d) => d.nextFollowUp === client.nextFollowUp)) {
+    return undefined;
+  }
+
+  const maxDealUpdatedAt = clientDeals.reduce(
+    (latest, d) => (d.updatedAt && d.updatedAt > latest ? d.updatedAt : latest),
+    ''
+  );
+  if (maxDealUpdatedAt && (!client.updatedAt || client.updatedAt <= maxDealUpdatedAt)) {
+    return undefined;
+  }
+
+  return client.nextFollowUp;
+};
+
+export const syncClientFollowUp = (client: Client, clientDeals: Deal[]): Client => {
+  const nextFollowUp = getEffectiveClientFollowUp(client, clientDeals);
+  if (client.nextFollowUp === nextFollowUp) {
+    return client;
+  }
+  return {
+    ...client,
+    nextFollowUp,
+  };
+};
 
 export const getStoredClients = (): Client[] => {
   try {
@@ -122,7 +185,7 @@ export const getStoredDeals = (clients: Client[] = []): Deal[] => {
     // One-time auto-migration from legacy single-deal fields on Client
     if (clients.length > 0) {
       const migrated: Deal[] = clients
-        .filter((c) => c.pipelineStage || c.dealValue || c.status === 'lead')
+        .filter((c) => c.pipelineStage || c.dealValue || c.status === 'lead' || c.status === 'dormant')
         .map((c, idx) => ({
           id: `deal-migrated-${c.id}-${idx}`,
           clientId: c.id,
@@ -136,6 +199,7 @@ export const getStoredDeals = (clients: Client[] = []): Deal[] => {
           updatedAt: c.updatedAt || new Date().toISOString(),
         }));
       localStorage.setItem(DEALS_STORAGE_KEY, JSON.stringify(migrated));
+      localStorage.setItem(DORMANT_MIGRATION_FLAG_KEY, '1');
       return migrated;
     }
 
@@ -146,6 +210,83 @@ export const getStoredDeals = (clients: Client[] = []): Deal[] => {
   }
 };
 
+/**
+ * One-time recovery for dormant / deal_lost clients that had no Deal created
+ * during the initial multi-deal migration.
+ */
+export const migrateMissingDormantDeals = (
+  clients: Client[],
+  existingDeals: Deal[]
+): Deal[] | null => {
+  try {
+    if (localStorage.getItem(DORMANT_MIGRATION_FLAG_KEY) === '1') {
+      return null;
+    }
+
+    const clientIdsWithDeals = new Set(existingDeals.map((d) => d.clientId));
+    const missingDeals: Deal[] = clients
+      .filter(
+        (c) =>
+          !clientIdsWithDeals.has(c.id) &&
+          (c.status === 'dormant' || c.pipelineStage === 'deal_lost')
+      )
+      .map((c, idx) => ({
+        id: `deal-migrated-lost-${c.id}-${idx}`,
+        clientId: c.id,
+        title: c.company ? `Сделка: ${c.company}` : `Сделка: ${c.name}`,
+        stage: 'deal_lost' as const,
+        value: c.dealValue,
+        notes: c.notes,
+        tags: c.tags,
+        createdAt: c.createdAt || new Date().toISOString(),
+        updatedAt: c.updatedAt || new Date().toISOString(),
+      }));
+
+    localStorage.setItem(DORMANT_MIGRATION_FLAG_KEY, '1');
+    if (missingDeals.length === 0) {
+      return null;
+    }
+
+    const updated = [...existingDeals, ...missingDeals];
+    saveDeals(updated);
+    return updated;
+  } catch (err) {
+    console.error('Error migrating dormant deals:', err);
+    return null;
+  }
+};
+
+export const reconcileClientsFollowUp = (
+  clients: Client[],
+  deals: Deal[],
+  targetClientIds?: Set<string>
+): { clients: Client[]; changed: boolean } => {
+  const dealsByClient = new Map<string, Deal[]>();
+  deals.forEach((d) => {
+    const list = dealsByClient.get(d.clientId) || [];
+    list.push(d);
+    dealsByClient.set(d.clientId, list);
+  });
+
+  let changed = false;
+  const nextClients = clients.map((c) => {
+    if (targetClientIds && !targetClientIds.has(c.id)) {
+      return c;
+    }
+    const clientDeals = dealsByClient.get(c.id) || [];
+    if (clientDeals.length === 0) {
+      return c;
+    }
+    const synced = syncClientFollowUp(c, clientDeals);
+    if (synced !== c) {
+      changed = true;
+    }
+    return synced;
+  });
+
+  return { clients: nextClients, changed };
+};
+
 export const saveDeals = (deals: Deal[]): void => {
   try {
     localStorage.setItem(DEALS_STORAGE_KEY, JSON.stringify(deals));
@@ -154,7 +295,11 @@ export const saveDeals = (deals: Deal[]): void => {
   }
 };
 
-export const calculateClientStats = (client: Client, projects: Project[]): ClientStats => {
+export const calculateClientStats = (
+  client: Client,
+  projects: Project[],
+  clientDeals: Deal[] = []
+): ClientStats => {
   const normName = client.name.trim().toLowerCase();
   const normCompany = client.company ? client.company.trim().toLowerCase() : '';
 
@@ -192,9 +337,10 @@ export const calculateClientStats = (client: Client, projects: Project[]): Clien
 
   // Check if follow up is due (today or in the past)
   let isFollowUpDue = false;
-  if (client.nextFollowUp) {
-    const today = new Date().toISOString().split('T')[0];
-    isFollowUpDue = client.nextFollowUp <= today;
+  const effectiveFollowUp = getEffectiveClientFollowUp(client, clientDeals);
+  if (effectiveFollowUp) {
+    const today = getLocalIsoDate();
+    isFollowUpDue = effectiveFollowUp <= today;
   }
 
   return {

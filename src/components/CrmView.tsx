@@ -1,7 +1,12 @@
 import { useState, useMemo } from 'react';
 import type { Client, ClientStatus, ClientSortBy, Deal, PipelineStage } from '../types/client';
 import type { Project } from '../types/project';
-import { calculateClientStats } from '../utils/clientStorage';
+import {
+  calculateClientStats,
+  getEffectiveClientFollowUp,
+  getLocalIsoDate,
+  isClosedDealStage
+} from '../utils/clientStorage';
 import { formatCurrency } from '../utils/formatters';
 import { getTelegramUrl, formatTelegramHandle } from '../utils/messenger';
 import { CrmPipelineBoard, PIPELINE_STAGES } from './CrmPipelineBoard';
@@ -120,29 +125,36 @@ export function CrmView({
     return map;
   }, [deals]);
 
+  const effectiveFollowUpByClientId = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    clients.forEach((c) => {
+      const clientDeals = dealsByClientId.get(c.id) || [];
+      map.set(c.id, getEffectiveClientFollowUp(c, clientDeals));
+    });
+    return map;
+  }, [clients, dealsByClientId]);
+
   // Compute overall CRM statistics
   const crmStats = useMemo(() => {
     let totalLtv = 0;
     let totalActiveClients = 0;
     let followUpDueCount = 0;
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalIsoDate();
 
     clients.forEach((c) => {
-      const stats = calculateClientStats(c, projects);
+      const clientDeals = dealsByClientId.get(c.id) || [];
+      const stats = calculateClientStats(c, projects, clientDeals);
       totalLtv += stats.totalRevenueLtv;
       if (stats.activeProjectsCount > 0 || c.status === 'active') {
         totalActiveClients += 1;
       }
-      const clientDeals = dealsByClientId.get(c.id) || [];
-      const hasDueDeal = clientDeals.some((d) => d.nextFollowUp && d.nextFollowUp <= today);
-      if ((c.nextFollowUp && c.nextFollowUp <= today) || hasDueDeal) {
+      const effectiveFollowUp = effectiveFollowUpByClientId.get(c.id);
+      if (effectiveFollowUp && effectiveFollowUp <= today) {
         followUpDueCount += 1;
       }
     });
 
-    const activeDealsCount = deals.filter(
-      (d) => d.stage !== 'deal_won' && d.stage !== 'deal_lost'
-    ).length;
+    const activeDealsCount = deals.filter((d) => !isClosedDealStage(d.stage)).length;
 
     return {
       totalClients: clients.length,
@@ -152,12 +164,13 @@ export function CrmView({
       totalLtv,
       followUpDueCount
     };
-  }, [clients, deals, dealsByClientId, projects]);
+  }, [clients, deals, dealsByClientId, effectiveFollowUpByClientId, projects]);
 
   // Clients with precalculated statistics
   const clientsWithStats = useMemo(() => {
     return clients.map((c) => {
-      const stats = calculateClientStats(c, projects);
+      const clientDeals = dealsByClientId.get(c.id) || [];
+      const stats = calculateClientStats(c, projects, clientDeals);
       const matchedProjects = projects.filter((p) => {
         const norm = c.name.trim().toLowerCase();
         const pNorm = p.client.trim().toLowerCase();
@@ -171,19 +184,18 @@ export function CrmView({
         matchedProjects
       };
     });
-  }, [clients, projects]);
+  }, [clients, dealsByClientId, projects]);
 
   // Filtered & Sorted Clients
   const filteredClients = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalIsoDate();
 
     return clientsWithStats
       .filter(({ client: c }) => {
         // Status filter
         if (selectedStatus === 'follow_up') {
-          const clientDeals = dealsByClientId.get(c.id) || [];
-          const hasDueDeal = clientDeals.some((d) => d.nextFollowUp && d.nextFollowUp <= today);
-          if ((!c.nextFollowUp || c.nextFollowUp > today) && !hasDueDeal) return false;
+          const effectiveFollowUp = effectiveFollowUpByClientId.get(c.id);
+          if (!effectiveFollowUp || effectiveFollowUp > today) return false;
         } else if (selectedStatus !== 'all' && c.status !== selectedStatus) {
           return false;
         }
@@ -218,18 +230,20 @@ export function CrmView({
           return a.client.name.localeCompare(b.client.name, 'ru');
         }
         if (sortBy === 'followUp') {
-          if (!a.client.nextFollowUp) return 1;
-          if (!b.client.nextFollowUp) return -1;
-          return a.client.nextFollowUp.localeCompare(b.client.nextFollowUp);
+          const followA = effectiveFollowUpByClientId.get(a.client.id);
+          const followB = effectiveFollowUpByClientId.get(b.client.id);
+          if (!followA) return 1;
+          if (!followB) return -1;
+          return followA.localeCompare(followB);
         }
         // updatedAt
         return (b.client.updatedAt || '').localeCompare(a.client.updatedAt || '');
       });
-  }, [clientsWithStats, dealsByClientId, selectedStatus, effectiveSearch, sortBy]);
+  }, [clientsWithStats, effectiveFollowUpByClientId, selectedStatus, effectiveSearch, sortBy]);
 
   // Filtered Deals for Pipeline Board
   const filteredDeals = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalIsoDate();
     return deals.filter((deal) => {
       const client = clientsById.get(deal.clientId);
 
@@ -238,9 +252,8 @@ export function CrmView({
       }
 
       if (selectedStatus === 'follow_up') {
-        const isDealDue = deal.nextFollowUp && deal.nextFollowUp <= today;
-        const isClientDue = client?.nextFollowUp && client.nextFollowUp <= today;
-        if (!isDealDue && !isClientDue) return false;
+        if (isClosedDealStage(deal.stage)) return false;
+        if (!deal.nextFollowUp || deal.nextFollowUp > today) return false;
       } else if (selectedStatus !== 'all') {
         if (!client || client.status !== selectedStatus) return false;
       }
@@ -389,9 +402,9 @@ export function CrmView({
       </div>
 
       {/* Control Bar: Filters, Sorting, Search and Actions */}
-      <div className="glass-panel p-4 rounded-2xl border border-white/10 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 shadow-xl">
+      <div className="glass-panel p-4 rounded-2xl border border-white/10 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3.5 shadow-xl">
         {/* Status Filter Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 custom-scrollbar text-xs">
+        <div className="flex items-center flex-wrap gap-1.5 text-xs">
           <button
             onClick={() => setSelectedStatus('all')}
             className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${
@@ -447,9 +460,9 @@ export function CrmView({
             🌱 Лиды
           </button>
 
-          {crmStats.followUpDueCount > 0 && (
+          {(crmStats.followUpDueCount > 0 || selectedStatus === 'follow_up') && (
             <button
-              onClick={() => setSelectedStatus('follow_up')}
+              onClick={() => setSelectedStatus(selectedStatus === 'follow_up' ? 'all' : 'follow_up')}
               className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${
                 selectedStatus === 'follow_up'
                   ? 'bg-rose-600 text-white shadow-md'
@@ -576,20 +589,48 @@ export function CrmView({
 
       {/* Main Content Area: Pipeline vs Grid */}
       {crmSubView === 'pipeline' ? (
-        <CrmPipelineBoard
-          deals={filteredDeals}
-          clients={clients}
-          projects={projects}
-          onUpdateDealStage={onUpdateDealStage}
-          onEditDeal={onEditDeal}
-          onDeleteDeal={onDeleteDeal}
-          onAddNewDealInStage={(stage) =>
-            onOpenNewDeal(stage, selectedClientFilter !== 'all' ? selectedClientFilter : undefined)
-          }
-          onCreateProjectForDeal={onCreateProjectForDeal}
-          onEditClient={onEditClient}
-          onOpenProjectDetail={onOpenProjectDetail}
-        />
+        <div className="space-y-3">
+          {(selectedStatus !== 'all' || selectedClientFilter !== 'all' || effectiveSearch.trim().length > 0) &&
+            filteredDeals.length < deals.length && (
+              <div className="px-4 py-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-between gap-3 flex-wrap text-xs">
+                <div className="flex items-center gap-2 text-indigo-200">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Применён фильтр: показано{' '}
+                    <strong className="text-white">{filteredDeals.length}</strong> из{' '}
+                    <strong className="text-white">{deals.length}</strong> сделок
+                    {selectedStatus === 'follow_up' && ' (только требующие касания сегодня)'}.
+                  </span>
+                </div>
+                {(selectedStatus !== 'all' || selectedClientFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedStatus('all');
+                      setSelectedClientFilter('all');
+                    }}
+                    className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors cursor-pointer"
+                  >
+                    Показать все сделки
+                  </button>
+                )}
+              </div>
+            )}
+          <CrmPipelineBoard
+            deals={filteredDeals}
+            clients={clients}
+            projects={projects}
+            onUpdateDealStage={onUpdateDealStage}
+            onEditDeal={onEditDeal}
+            onDeleteDeal={onDeleteDeal}
+            onAddNewDealInStage={(stage) =>
+              onOpenNewDeal(stage, selectedClientFilter !== 'all' ? selectedClientFilter : undefined)
+            }
+            onCreateProjectForDeal={onCreateProjectForDeal}
+            onEditClient={onEditClient}
+            onOpenProjectDetail={onOpenProjectDetail}
+          />
+        </div>
       ) : filteredClients.length === 0 ? (
         <div className="glass-panel rounded-3xl p-12 text-center border border-white/10 max-w-xl mx-auto my-12 shadow-2xl">
           <div className="w-16 h-16 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center mx-auto mb-4 text-indigo-400">
@@ -622,8 +663,9 @@ export function CrmView({
             const statusConfig = STATUS_BADGES[c.status] || STATUS_BADGES.active;
             const tgUrl = getTelegramUrl(c.telegram);
             const avatarGrad = getGradientForIndex(c.id);
-            const today = new Date().toISOString().split('T')[0];
-            const isFollowUpDue = c.nextFollowUp && c.nextFollowUp <= today;
+            const today = getLocalIsoDate();
+            const effectiveFollowUp = effectiveFollowUpByClientId.get(c.id);
+            const isFollowUpDue = Boolean(effectiveFollowUp && effectiveFollowUp <= today);
 
             return (
               <div
@@ -687,7 +729,7 @@ export function CrmView({
                   </div>
 
                   {/* Follow-up Reminder Badge */}
-                  {c.nextFollowUp && (
+                  {effectiveFollowUp && (
                     <div className={`mb-3 px-3 py-2 rounded-xl text-xs flex items-center justify-between border ${
                       isFollowUpDue
                         ? 'bg-rose-500/15 border-rose-500/30 text-rose-300 animate-pulse'
@@ -699,7 +741,7 @@ export function CrmView({
                           {isFollowUpDue ? 'Связаться с клиентом!' : 'Следующий контакт:'}
                         </span>
                       </div>
-                      <span className="font-bold">{c.nextFollowUp}</span>
+                      <span className="font-bold">{effectiveFollowUp}</span>
                     </div>
                   )}
 

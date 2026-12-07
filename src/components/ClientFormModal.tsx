@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
-import type { Client, ClientStatus, PipelineStage } from '../types/client';
+import type { Client, ClientStatus, Deal, PipelineStage } from '../types/client';
+import { getEffectiveClientFollowUp, isClosedDealStage } from '../utils/clientStorage';
 import { X, Users, MessageSquare, Phone, Mail, Globe, Building2, Calendar, Tag, DollarSign, Layers, RefreshCw, Sparkles } from 'lucide-react';
 import { WhatsAppIcon, MaxIcon } from './MessengerIcons';
 
@@ -8,6 +9,7 @@ interface ClientFormModalProps {
   onClose: () => void;
   onSave: (client: Client) => void;
   clientToEdit?: Client | null;
+  clientDeals?: Deal[];
   initialStage?: PipelineStage;
   existingClients?: Client[];
 }
@@ -29,7 +31,7 @@ const PIPELINE_STAGE_CONFIG: { value: PipelineStage; label: string; icon: string
   { value: 'deal_lost', label: 'Отказ / Архив', icon: '❌' },
 ];
 
-export function ClientFormModal({ isOpen, onClose, onSave, clientToEdit, initialStage, existingClients }: ClientFormModalProps) {
+export function ClientFormModal({ isOpen, onClose, onSave, clientToEdit, clientDeals, initialStage, existingClients }: ClientFormModalProps) {
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
   const [contactPerson, setContactPerson] = useState('');
@@ -92,7 +94,12 @@ export function ClientFormModal({ isOpen, onClose, onSave, clientToEdit, initial
       setStatus(clientToEdit.status || 'lead');
       setPipelineStage(clientToEdit.pipelineStage || (clientToEdit.status === 'lead' ? 'negotiation' : 'deal_won'));
       setDealValue(clientToEdit.dealValue ? clientToEdit.dealValue.toString() : '');
-      setNextFollowUp(clientToEdit.nextFollowUp || '');
+      setNextFollowUp(
+        clientToEdit.nextFollowUp ||
+          (clientDeals && clientDeals.length > 0
+            ? getEffectiveClientFollowUp(clientToEdit, clientDeals) || ''
+            : '')
+      );
       setTagsInput((clientToEdit.tags || []).join(', '));
       setNotes(clientToEdit.notes || '');
       setSelectedBaseClientId(clientToEdit.id);
@@ -116,7 +123,7 @@ export function ClientFormModal({ isOpen, onClose, onSave, clientToEdit, initial
       setSelectedBaseClientId('');
       setUpdateExistingFromBase(true);
     }
-  }, [clientToEdit, isOpen, initialStage]);
+  }, [clientToEdit, clientDeals, isOpen, initialStage]);
 
   // Autofill client data from existing client in base
   const applyClientData = (c: Client) => {
@@ -252,6 +259,12 @@ export function ClientFormModal({ isOpen, onClose, onSave, clientToEdit, initial
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  const hasExistingDeals = Boolean(clientToEdit && clientDeals && clientDeals.length > 0);
+  const activeClientDeals = (clientDeals || []).filter((d) => !isClosedDealStage(d.stage));
+  const hasActiveClientDeals = hasExistingDeals && activeClientDeals.length > 0;
+  const effectiveDealFollowUp =
+    clientToEdit && clientDeals ? getEffectiveClientFollowUp(clientToEdit, clientDeals) : undefined;
 
   if (!isOpen) return null;
 
@@ -638,62 +651,88 @@ export function ClientFormModal({ isOpen, onClose, onSave, clientToEdit, initial
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 Дата следующего контакта (Follow-up) ⏰
               </label>
-              <div className="relative">
-                <Calendar className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  value={nextFollowUp}
-                  onChange={(e) => setNextFollowUp(e.target.value)}
-                  className="w-full glass-input pl-10 pr-4 py-2.5 rounded-xl text-sm cursor-pointer"
-                />
-              </div>
+              {hasActiveClientDeals ? (
+                <div className="px-3.5 py-2.5 rounded-xl bg-indigo-950/30 border border-indigo-500/25 text-xs text-indigo-200 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 truncate">
+                    <Calendar className="w-4 h-4 text-indigo-400 shrink-0" />
+                    <span className="truncate">
+                      {effectiveDealFollowUp
+                        ? `Из активных сделок: ${effectiveDealFollowUp}`
+                        : 'Не задана в активных сделках'}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-slate-400 shrink-0">в сделках</span>
+                </div>
+              ) : (
+                <div className="relative">
+                  <Calendar className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="date"
+                    value={nextFollowUp}
+                    onChange={(e) => setNextFollowUp(e.target.value)}
+                    className="w-full glass-input pl-10 pr-4 py-2.5 rounded-xl text-sm cursor-pointer"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
           {/* Pipeline Stage & Deal Value */}
-          <div className="p-4 rounded-2xl bg-indigo-950/20 border border-indigo-500/20 space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Этап воронки продаж (Pipeline)</span>
-              </label>
-              <span className="text-[10px] text-slate-400">Для канбан-воронки лидов</span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {PIPELINE_STAGE_CONFIG.map((stageItem) => (
-                <button
-                  type="button"
-                  key={stageItem.value}
-                  onClick={() => setPipelineStage(stageItem.value)}
-                  className={`p-2 rounded-xl text-xs font-bold border transition-all text-left flex items-center gap-2 cursor-pointer ${
-                    pipelineStage === stageItem.value
-                      ? 'bg-indigo-600/30 border-indigo-400 text-white ring-1 ring-indigo-400/50 scale-[1.01]'
-                      : 'bg-slate-950/40 border-white/5 text-slate-400 hover:text-slate-200 hover:border-white/15'
-                  }`}
-                >
-                  <span className="text-sm">{stageItem.icon}</span>
-                  <span className="truncate">{stageItem.label}</span>
-                </button>
-              ))}
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                Потенциальный бюджет сделки (₽)
-              </label>
-              <div className="relative">
-                <DollarSign className="w-4 h-4 text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="number"
-                  value={dealValue}
-                  onChange={(e) => setDealValue(e.target.value)}
-                  placeholder="Например: 65000"
-                  className="w-full glass-input pl-10 pr-4 py-2 rounded-xl text-sm font-semibold text-emerald-300"
-                />
+          {hasExistingDeals ? (
+            <div className="p-3.5 rounded-2xl bg-indigo-950/20 border border-indigo-500/20 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-indigo-300">
+                <Layers className="w-4 h-4 text-indigo-400 shrink-0" />
+                <span>
+                  Сделок в воронке: <strong className="text-white">{clientDeals!.length}</strong>
+                  {' '}— этапы, бюджет и касания редактируются в карточках сделок.
+                </span>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="p-4 rounded-2xl bg-indigo-950/20 border border-indigo-500/20 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Этап воронки продаж (Pipeline)</span>
+                </label>
+                <span className="text-[10px] text-slate-400">Для канбан-воронки лидов</span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {PIPELINE_STAGE_CONFIG.map((stageItem) => (
+                  <button
+                    type="button"
+                    key={stageItem.value}
+                    onClick={() => setPipelineStage(stageItem.value)}
+                    className={`p-2 rounded-xl text-xs font-bold border transition-all text-left flex items-center gap-2 cursor-pointer ${
+                      pipelineStage === stageItem.value
+                        ? 'bg-indigo-600/30 border-indigo-400 text-white ring-1 ring-indigo-400/50 scale-[1.01]'
+                        : 'bg-slate-950/40 border-white/5 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    }`}
+                  >
+                    <span className="text-sm">{stageItem.icon}</span>
+                    <span className="truncate">{stageItem.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                  Потенциальный бюджет сделки (₽)
+                </label>
+                <div className="relative">
+                  <DollarSign className="w-4 h-4 text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="number"
+                    value={dealValue}
+                    onChange={(e) => setDealValue(e.target.value)}
+                    placeholder="Например: 65000"
+                    className="w-full glass-input pl-10 pr-4 py-2 rounded-xl text-sm font-semibold text-emerald-300"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Status Selection */}
           <div>

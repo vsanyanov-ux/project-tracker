@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { Client, Deal, PipelineStage } from '../types/client';
 import type { Project } from '../types/project';
 import { formatCurrency, formatDate } from '../utils/formatters';
-import { getFollowUpChannelMeta, getLocalIsoDate, sortFollowUpsDesc } from '../utils/clientStorage';
+import { getFollowUpChannelMeta, getLocalIsoDate, isClosedDealStage, sortFollowUpsDesc } from '../utils/clientStorage';
 import { getTelegramUrl, formatTelegramHandle } from '../utils/messenger';
 import { ClientPhoneContact } from './ClientPhoneContact';
 import {
@@ -260,7 +260,8 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                     const client = clientsById.get(deal.clientId);
                     const isDragging = draggedDealId === deal.id;
                     const effectiveFollowUp = deal.nextFollowUp;
-                    const isFollowUpDue = effectiveFollowUp && effectiveFollowUp <= today;
+                    const isClosedStage = isClosedDealStage(col.stage);
+                    const isFollowUpDue = !isClosedStage && Boolean(effectiveFollowUp && effectiveFollowUp <= today);
                     const nextStage = getNextStage(col.stage);
                     const prevStage = getPrevStage(col.stage);
                     const tgUrl = client ? getTelegramUrl(client.telegram) : null;

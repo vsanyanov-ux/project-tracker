@@ -3,7 +3,15 @@ import type { Project, ProjectStatus, FilterOptions, ViewMode, MainTab } from '.
 import type { Client, Deal, PipelineStage } from './types/client';
 import { DEFAULT_CATEGORIES } from './types/project';
 import { getStoredProjects, saveProjects, resetToDefaultProjects, exportProjectsToJson, importProjectsFromJson } from './utils/storage';
-import { getStoredClients, saveClients, getStoredDeals, saveDeals, seedClientsFromProjects } from './utils/clientStorage';
+import {
+  getStoredClients,
+  saveClients,
+  getStoredDeals,
+  saveDeals,
+  seedClientsFromProjects,
+  migrateMissingDormantDeals,
+  reconcileClientsFollowUp
+} from './utils/clientStorage';
 import { PRIORITY_WEIGHTS, calculateProjectProgress, calculateProjectFinancials } from './utils/formatters';
 import { BackgroundGlow } from './components/BackgroundGlow';
 import { Header } from './components/Header';
@@ -118,9 +126,31 @@ export function App() {
       setClients(loadedClients);
     }
 
-    const loadedDeals = getStoredDeals(effectiveClients);
+    let loadedDeals = getStoredDeals(effectiveClients);
+    const migratedDormantDeals = migrateMissingDormantDeals(effectiveClients, loadedDeals);
+    if (migratedDormantDeals) {
+      loadedDeals = migratedDormantDeals;
+    }
+
+    const reconciled = reconcileClientsFollowUp(effectiveClients, loadedDeals);
+    if (reconciled.changed) {
+      effectiveClients = reconciled.clients;
+      setClients(effectiveClients);
+      saveClients(effectiveClients);
+    }
+
     setDeals(loadedDeals);
   }, []);
+
+  const syncClientsWithDeals = (nextDeals: Deal[], targetClientIds: (string | undefined)[]) => {
+    const ids = new Set(targetClientIds.filter((id): id is string => Boolean(id)));
+    if (ids.size === 0) return;
+    const reconciled = reconcileClientsFollowUp(clients, nextDeals, ids);
+    if (reconciled.changed) {
+      setClients(reconciled.clients);
+      saveClients(reconciled.clients);
+    }
+  };
 
   // Update Filters helper
   const handleFilterChange = (newFilters: Partial<FilterOptions>) => {
@@ -247,14 +277,15 @@ export function App() {
     setEditingProject(null);
 
     // If project was launched from a deal or client, update them and switch to active tab
+    let nextDeals = deals;
     if (prefilledDealForProject) {
-      const updatedDeals = deals.map((d) =>
+      nextDeals = deals.map((d) =>
         d.id === prefilledDealForProject.id
           ? { ...d, stage: 'deal_won' as const, projectId: savedProject.id, updatedAt: new Date().toISOString() }
           : d
       );
-      setDeals(updatedDeals);
-      saveDeals(updatedDeals);
+      setDeals(nextDeals);
+      saveDeals(nextDeals);
       setPrefilledDealForProject(null);
     }
 
@@ -270,19 +301,26 @@ export function App() {
         }
         return c;
       });
-      setClients(updatedClients);
-      saveClients(updatedClients);
+      const reconciled = reconcileClientsFollowUp(updatedClients, nextDeals, new Set([prefilledClientForProject.id]));
+      setClients(reconciled.clients);
+      saveClients(reconciled.clients);
       setPrefilledClientForProject(null);
       handleTabChange('active');
+    } else if (prefilledDealForProject) {
+      syncClientsWithDeals(nextDeals, [prefilledDealForProject.clientId]);
     }
   };
 
   const handleUpdateDealStage = (dealId: string, newStage: PipelineStage) => {
+    const targetDeal = deals.find((d) => d.id === dealId);
     const updatedDeals = deals.map((d) =>
       d.id === dealId ? { ...d, stage: newStage, updatedAt: new Date().toISOString() } : d
     );
     setDeals(updatedDeals);
     saveDeals(updatedDeals);
+    if (targetDeal) {
+      syncClientsWithDeals(updatedDeals, [targetDeal.clientId]);
+    }
     showToast('Стадия сделки в воронке обновлена');
   };
 
@@ -294,7 +332,8 @@ export function App() {
   };
 
   const handleSaveDeal = (savedDeal: Deal) => {
-    const exists = deals.some((d) => d.id === savedDeal.id);
+    const prevDeal = deals.find((d) => d.id === savedDeal.id);
+    const exists = Boolean(prevDeal);
     let updatedList: Deal[];
     if (exists) {
       updatedList = deals.map((d) => (d.id === savedDeal.id ? savedDeal : d));
@@ -305,6 +344,7 @@ export function App() {
     }
     setDeals(updatedList);
     saveDeals(updatedList);
+    syncClientsWithDeals(updatedList, [prevDeal?.clientId, savedDeal.clientId]);
     setEditingDeal(null);
   };
 
@@ -313,6 +353,9 @@ export function App() {
     const updatedList = deals.filter((d) => d.id !== dealId);
     setDeals(updatedList);
     saveDeals(updatedList);
+    if (deal) {
+      syncClientsWithDeals(updatedList, [deal.clientId]);
+    }
     showToast(`Сделка "${deal?.title || ''}" удалена`);
   };
 
@@ -390,8 +433,45 @@ export function App() {
       updatedList = [savedClient, ...clients];
       showToast(`Клиент "${savedClient.name}" добавлен в CRM! 🎉`);
     }
-    setClients(updatedList);
-    saveClients(updatedList);
+
+    // If a new client (or client with no deals yet) was created with pipeline info, ensure a Deal exists in the funnel
+    const hasDealsForClient = deals.some((d) => d.clientId === savedClient.id);
+    const shouldCreateDeal =
+      !hasDealsForClient &&
+      !exists &&
+      Boolean(
+        clientInitialStage ||
+          savedClient.status === 'lead' ||
+          savedClient.status === 'dormant' ||
+          (savedClient.pipelineStage && savedClient.pipelineStage !== 'deal_won') ||
+          savedClient.dealValue
+      );
+
+    let nextDeals = deals;
+    if (shouldCreateDeal) {
+      const stage: PipelineStage =
+        savedClient.pipelineStage ||
+        (savedClient.status === 'dormant' ? 'deal_lost' : 'new_lead');
+      const newDeal: Deal = {
+        id: 'deal-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        clientId: savedClient.id,
+        title: savedClient.company ? `Сделка: ${savedClient.company}` : `Сделка: ${savedClient.name}`,
+        stage,
+        value: savedClient.dealValue,
+        nextFollowUp: savedClient.nextFollowUp,
+        notes: savedClient.notes,
+        tags: savedClient.tags,
+        createdAt: savedClient.createdAt || new Date().toISOString(),
+        updatedAt: savedClient.updatedAt || new Date().toISOString(),
+      };
+      nextDeals = [newDeal, ...deals];
+      setDeals(nextDeals);
+      saveDeals(nextDeals);
+    }
+
+    const reconciled = reconcileClientsFollowUp(updatedList, nextDeals, new Set([savedClient.id]));
+    setClients(reconciled.clients);
+    saveClients(reconciled.clients);
     setEditingClient(null);
   };
 
@@ -466,6 +546,10 @@ export function App() {
   };
 
   const currentSelectedProject = projects.find((p) => p.id === selectedProjectId) || null;
+  const editingClientDeals = useMemo(
+    () => (editingClient ? deals.filter((d) => d.clientId === editingClient.id) : undefined),
+    [editingClient, deals]
+  );
 
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 selection:bg-indigo-500 selection:text-white font-sans relative">
@@ -697,6 +781,7 @@ export function App() {
         }}
         onSave={handleSaveClient}
         clientToEdit={editingClient}
+        clientDeals={editingClientDeals}
         initialStage={clientInitialStage}
         existingClients={clients}
       />
