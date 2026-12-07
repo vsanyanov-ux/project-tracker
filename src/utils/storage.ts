@@ -82,13 +82,14 @@ export const resetToDefaultProjects = (): Project[] => {
   }
 };
 
-import type { Client } from '../types/client';
-import { saveClients } from './clientStorage';
+import type { Client, Deal } from '../types/client';
+import { saveClients, saveDeals } from './clientStorage';
 
-export const exportProjectsToJson = (projects: Project[], clients?: Client[]): void => {
+export const exportProjectsToJson = (projects: Project[], clients?: Client[], deals?: Deal[]): void => {
   try {
-    const payload = clients && clients.length > 0
-      ? { version: '2.0', exportedAt: new Date().toISOString(), projects, clients }
+    const hasCrm = (clients && clients.length > 0) || (deals && deals.length > 0);
+    const payload = hasCrm
+      ? { version: '2.1', exportedAt: new Date().toISOString(), projects, clients: clients || [], deals: deals || [] }
       : projects;
     const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
     const downloadAnchor = document.createElement('a');
@@ -106,6 +107,7 @@ export const exportProjectsToJson = (projects: Project[], clients?: Client[]): v
 export interface ImportedData {
   projects: Project[];
   clients?: Client[];
+  deals?: Deal[];
 }
 
 export const importProjectsFromJson = (file: File): Promise<ImportedData> => {
@@ -123,7 +125,10 @@ export const importProjectsFromJson = (file: File): Promise<ImportedData> => {
           if (Array.isArray(parsed.clients)) {
             saveClients(parsed.clients);
           }
-          resolve({ projects: parsed.projects, clients: parsed.clients });
+          if (Array.isArray(parsed.deals)) {
+            saveDeals(parsed.deals);
+          }
+          resolve({ projects: parsed.projects, clients: parsed.clients, deals: parsed.deals });
         } else {
           reject(new Error('Некорректный формат файла. Ожидался массив проектов или объект с проектами.'));
         }

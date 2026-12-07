@@ -1,9 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { Project, ProjectStatus, FilterOptions, ViewMode, MainTab } from './types/project';
-import type { Client, PipelineStage } from './types/client';
+import type { Client, Deal, PipelineStage } from './types/client';
 import { DEFAULT_CATEGORIES } from './types/project';
 import { getStoredProjects, saveProjects, resetToDefaultProjects, exportProjectsToJson, importProjectsFromJson } from './utils/storage';
-import { getStoredClients, saveClients, seedClientsFromProjects } from './utils/clientStorage';
+import { getStoredClients, saveClients, getStoredDeals, saveDeals, seedClientsFromProjects } from './utils/clientStorage';
 import { PRIORITY_WEIGHTS, calculateProjectProgress, calculateProjectFinancials } from './utils/formatters';
 import { BackgroundGlow } from './components/BackgroundGlow';
 import { Header } from './components/Header';
@@ -17,6 +17,7 @@ import { RaciDashboard } from './components/raci/RaciDashboard';
 import { ProjectDetailModal } from './components/ProjectDetailModal';
 import { ProjectFormModal } from './components/ProjectFormModal';
 import { ClientFormModal } from './components/ClientFormModal';
+import { DealFormModal } from './components/DealFormModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { Plus, FolderSearch, CheckCircle } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -24,6 +25,7 @@ import confetti from 'canvas-confetti';
 export function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [deals, setDeals] = useState<Deal[]>([]);
   const [currentTab, setCurrentTab] = useState<MainTab>(() => {
     try {
       const saved = localStorage.getItem('antigravity_current_tab_v2');
@@ -66,10 +68,17 @@ export function App() {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [prefilledClientForProject, setPrefilledClientForProject] = useState<Client | null>(null);
+  const [prefilledDealForProject, setPrefilledDealForProject] = useState<Deal | null>(null);
 
   // Client Modal state
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
+
+  // Deal Modal state
+  const [isDealModalOpen, setIsDealModalOpen] = useState(false);
+  const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
+  const [dealInitialStage, setDealInitialStage] = useState<PipelineStage | undefined>(undefined);
+  const [dealPreselectedClientId, setDealPreselectedClientId] = useState<string | undefined>(undefined);
 
   // AI Settings Modal state
   const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
@@ -100,13 +109,17 @@ export function App() {
     setProjects(loadedProjects);
 
     const loadedClients = getStoredClients();
+    let effectiveClients = loadedClients;
     if (loadedClients.length === 0 && loadedProjects.length > 0) {
-      const seeded = seedClientsFromProjects(loadedProjects, []);
-      setClients(seeded);
-      saveClients(seeded);
+      effectiveClients = seedClientsFromProjects(loadedProjects, []);
+      setClients(effectiveClients);
+      saveClients(effectiveClients);
     } else {
       setClients(loadedClients);
     }
+
+    const loadedDeals = getStoredDeals(effectiveClients);
+    setDeals(loadedDeals);
   }, []);
 
   // Update Filters helper
@@ -233,7 +246,18 @@ export function App() {
     saveProjects(updatedList);
     setEditingProject(null);
 
-    // If project was launched for a client, mark them active/won and switch to active tab
+    // If project was launched from a deal or client, update them and switch to active tab
+    if (prefilledDealForProject) {
+      const updatedDeals = deals.map((d) =>
+        d.id === prefilledDealForProject.id
+          ? { ...d, stage: 'deal_won' as const, projectId: savedProject.id, updatedAt: new Date().toISOString() }
+          : d
+      );
+      setDeals(updatedDeals);
+      saveDeals(updatedDeals);
+      setPrefilledDealForProject(null);
+    }
+
     if (prefilledClientForProject) {
       const updatedClients = clients.map((c) => {
         if (c.id === prefilledClientForProject.id) {
@@ -253,26 +277,50 @@ export function App() {
     }
   };
 
-  const handleUpdateClientStage = (clientId: string, newStage: PipelineStage) => {
-    const updatedList = clients.map((c) => {
-      if (c.id === clientId) {
-        let newStatus = c.status;
-        if (newStage === 'deal_won') newStatus = 'active';
-        else if (newStage === 'deal_lost') newStatus = 'dormant';
-        else if (c.status !== 'vip' && c.status !== 'regular') newStatus = 'lead';
-
-        return {
-          ...c,
-          pipelineStage: newStage,
-          status: newStatus,
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return c;
-    });
-    setClients(updatedList);
-    saveClients(updatedList);
+  const handleUpdateDealStage = (dealId: string, newStage: PipelineStage) => {
+    const updatedDeals = deals.map((d) =>
+      d.id === dealId ? { ...d, stage: newStage, updatedAt: new Date().toISOString() } : d
+    );
+    setDeals(updatedDeals);
+    saveDeals(updatedDeals);
     showToast('Стадия сделки в воронке обновлена');
+  };
+
+  const handleOpenNewDeal = (stage?: PipelineStage, preselectedClientId?: string) => {
+    setEditingDeal(null);
+    setDealInitialStage(stage);
+    setDealPreselectedClientId(preselectedClientId);
+    setIsDealModalOpen(true);
+  };
+
+  const handleSaveDeal = (savedDeal: Deal) => {
+    const exists = deals.some((d) => d.id === savedDeal.id);
+    let updatedList: Deal[];
+    if (exists) {
+      updatedList = deals.map((d) => (d.id === savedDeal.id ? savedDeal : d));
+      showToast(`Сделка "${savedDeal.title}" обновлена`);
+    } else {
+      updatedList = [savedDeal, ...deals];
+      showToast(`Сделка "${savedDeal.title}" добавлена в воронку! 🚀`);
+    }
+    setDeals(updatedList);
+    saveDeals(updatedList);
+    setEditingDeal(null);
+  };
+
+  const handleDeleteDeal = (dealId: string) => {
+    const deal = deals.find((d) => d.id === dealId);
+    const updatedList = deals.filter((d) => d.id !== dealId);
+    setDeals(updatedList);
+    saveDeals(updatedList);
+    showToast(`Сделка "${deal?.title || ''}" удалена`);
+  };
+
+  const handleCreateProjectForDeal = (deal: Deal, client?: Client) => {
+    setEditingProject(null);
+    setPrefilledClientForProject(client || null);
+    setPrefilledDealForProject(deal);
+    setIsFormModalOpen(true);
   };
 
   const handleOpenNewClient = (stage?: PipelineStage) => {
@@ -352,6 +400,13 @@ export function App() {
     const updatedList = clients.filter((c) => c.id !== clientId);
     setClients(updatedList);
     saveClients(updatedList);
+
+    const updatedDeals = deals.filter((d) => d.clientId !== clientId);
+    if (updatedDeals.length !== deals.length) {
+      setDeals(updatedDeals);
+      saveDeals(updatedDeals);
+    }
+
     showToast(`Клиент "${client?.name || ''}" удален из CRM базы`);
   };
 
@@ -371,12 +426,13 @@ export function App() {
   const handleCreateProjectForClient = (client: Client) => {
     setEditingProject(null);
     setPrefilledClientForProject(client);
+    setPrefilledDealForProject(null);
     setIsFormModalOpen(true);
   };
 
   // Export / Import / Reset
   const handleExportData = () => {
-    exportProjectsToJson(projects, clients);
+    exportProjectsToJson(projects, clients, deals);
     showToast('Полный бэкап проектов и CRM базы экспортирован в JSON');
   };
 
@@ -386,6 +442,11 @@ export function App() {
       setProjects(imported.projects);
       if (imported.clients && imported.clients.length > 0) {
         setClients(imported.clients);
+      }
+      if (imported.deals && imported.deals.length > 0) {
+        setDeals(imported.deals);
+      }
+      if (imported.clients && imported.clients.length > 0) {
         showToast(`Импортировано ${imported.projects.length} проектов и ${imported.clients.length} клиентов!`);
       } else {
         showToast(`Успешно импортировано ${imported.projects.length} проектов!`);
@@ -468,6 +529,7 @@ export function App() {
           /* CRM Clients Section View */
           <CrmView
             clients={clients}
+            deals={deals}
             projects={projects}
             onOpenNewClient={handleOpenNewClient}
             onEditClient={(c) => {
@@ -478,7 +540,14 @@ export function App() {
             onCreateProjectForClient={handleCreateProjectForClient}
             onOpenProjectDetail={(id) => setSelectedProjectId(id)}
             onSyncFromProjects={handleSyncClientsFromProjects}
-            onUpdateClientStage={handleUpdateClientStage}
+            onOpenNewDeal={handleOpenNewDeal}
+            onEditDeal={(d) => {
+              setEditingDeal(d);
+              setIsDealModalOpen(true);
+            }}
+            onDeleteDeal={handleDeleteDeal}
+            onUpdateDealStage={handleUpdateDealStage}
+            onCreateProjectForDeal={handleCreateProjectForDeal}
             externalSearch={filters.search}
           />
         ) : (
@@ -591,12 +660,31 @@ export function App() {
           setIsFormModalOpen(false);
           setEditingProject(null);
           setPrefilledClientForProject(null);
+          setPrefilledDealForProject(null);
         }}
         onSave={handleSaveProjectFromForm}
         initialProject={editingProject}
         existingClients={clients}
         prefilledClient={prefilledClientForProject}
+        prefilledDeal={prefilledDealForProject}
         onOpenAiSettings={() => setIsAiSettingsOpen(true)}
+      />
+
+      {/* Create / Edit Deal Modal */}
+      <DealFormModal
+        isOpen={isDealModalOpen}
+        onClose={() => {
+          setIsDealModalOpen(false);
+          setEditingDeal(null);
+          setDealInitialStage(undefined);
+          setDealPreselectedClientId(undefined);
+        }}
+        onSave={handleSaveDeal}
+        clients={clients}
+        dealToEdit={editingDeal}
+        initialStage={dealInitialStage}
+        preselectedClientId={dealPreselectedClientId}
+        onRequestNewClient={() => handleOpenNewClient()}
       />
 
       {/* Create / Edit Client Modal */}

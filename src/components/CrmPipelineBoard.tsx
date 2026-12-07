@@ -1,31 +1,34 @@
-import React, { useState } from 'react';
-import type { Client, PipelineStage } from '../types/client';
+import React, { useMemo, useState } from 'react';
+import type { Client, Deal, PipelineStage } from '../types/client';
 import type { Project } from '../types/project';
 import { formatCurrency } from '../utils/formatters';
 import { getTelegramUrl, formatTelegramHandle } from '../utils/messenger';
 import { ClientPhoneContact } from './ClientPhoneContact';
-import { 
-  ChevronLeft, 
-  ChevronRight, 
-  Plus, 
-  GripVertical, 
-  MessageSquare, 
-  Rocket, 
+import {
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  GripVertical,
+  MessageSquare,
+  Rocket,
   FolderKanban,
-  Edit2, 
+  Edit2,
   Trash2,
   Clock,
-  AlertCircle
+  AlertCircle,
+  User
 } from 'lucide-react';
 
 interface CrmPipelineBoardProps {
+  deals: Deal[];
   clients: Client[];
   projects?: Project[];
-  onUpdateClientStage: (clientId: string, newStage: PipelineStage) => void;
-  onEditClient: (client: Client) => void;
-  onDeleteClient: (clientId: string) => void;
-  onCreateProjectForClient: (client: Client) => void;
-  onAddNewClientInStage: (stage: PipelineStage) => void;
+  onUpdateDealStage: (dealId: string, newStage: PipelineStage) => void;
+  onEditDeal: (deal: Deal) => void;
+  onDeleteDeal: (dealId: string) => void;
+  onAddNewDealInStage: (stage: PipelineStage) => void;
+  onCreateProjectForDeal: (deal: Deal, client?: Client) => void;
+  onEditClient?: (client: Client) => void;
   onOpenProjectDetail?: (id: string) => void;
 }
 
@@ -39,7 +42,7 @@ interface StageColumnDef {
   badge: string;
 }
 
-const PIPELINE_STAGES: StageColumnDef[] = [
+export const PIPELINE_STAGES: StageColumnDef[] = [
   {
     stage: 'new_lead',
     title: 'Новый контакт',
@@ -105,27 +108,35 @@ const STAGE_ORDER: PipelineStage[] = [
   'deal_lost'
 ];
 
-function getClientEffectiveStage(client: Client): PipelineStage {
-  if (client.pipelineStage) return client.pipelineStage;
-  // Smart fallback based on client status
-  if (client.status === 'lead') return 'negotiation';
-  if (client.status === 'dormant') return 'deal_lost';
-  return 'deal_won'; // active, regular, vip
-}
-
 export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
+  deals,
   clients,
   projects,
-  onUpdateClientStage,
+  onUpdateDealStage,
+  onEditDeal,
+  onDeleteDeal,
+  onAddNewDealInStage,
+  onCreateProjectForDeal,
   onEditClient,
-  onDeleteClient,
-  onCreateProjectForClient,
-  onAddNewClientInStage,
   onOpenProjectDetail
 }) => {
-  const [draggedClientId, setDraggedClientId] = useState<string | null>(null);
+  const [draggedDealId, setDraggedDealId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<PipelineStage | null>(null);
   const today = new Date().toISOString().split('T')[0];
+
+  const clientsById = useMemo(() => {
+    const map = new Map<string, Client>();
+    clients.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [clients]);
+
+  const dealsCountByClient = useMemo(() => {
+    const counts = new Map<string, number>();
+    deals.forEach((d) => {
+      counts.set(d.clientId, (counts.get(d.clientId) || 0) + 1);
+    });
+    return counts;
+  }, [deals]);
 
   const getNextStage = (current: PipelineStage): PipelineStage | null => {
     const idx = STAGE_ORDER.indexOf(current);
@@ -145,14 +156,14 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
     return null;
   };
 
-  const handleDragStart = (e: React.DragEvent, client: Client) => {
-    setDraggedClientId(client.id);
-    e.dataTransfer.setData('text/plain', client.id);
+  const handleDragStart = (e: React.DragEvent, deal: Deal) => {
+    setDraggedDealId(deal.id);
+    e.dataTransfer.setData('text/plain', deal.id);
     e.dataTransfer.effectAllowed = 'move';
   };
 
   const handleDragEnd = () => {
-    setDraggedClientId(null);
+    setDraggedDealId(null);
     setDragOverStage(null);
   };
 
@@ -178,26 +189,20 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
 
   const handleDrop = (e: React.DragEvent, targetStage: PipelineStage) => {
     e.preventDefault();
-    const clientId = e.dataTransfer.getData('text/plain') || draggedClientId;
-    if (clientId) {
-      onUpdateClientStage(clientId, targetStage);
+    const dealId = e.dataTransfer.getData('text/plain') || draggedDealId;
+    if (dealId) {
+      onUpdateDealStage(dealId, targetStage);
     }
-    setDraggedClientId(null);
+    setDraggedDealId(null);
     setDragOverStage(null);
   };
 
   return (
     <div className="space-y-4">
-      {/* Horizontal Pipeline Columns Container */}
       <div className="flex gap-4 overflow-x-auto pb-6 pt-1 items-start min-h-[580px] custom-scrollbar">
         {PIPELINE_STAGES.map((col) => {
-          const colClients = clients.filter(
-            (c) => getClientEffectiveStage(c) === col.stage
-          );
-          const colTotalValue = colClients.reduce(
-            (sum, c) => sum + (c.dealValue || 0),
-            0
-          );
+          const colDeals = deals.filter((d) => d.stage === col.stage);
+          const colTotalValue = colDeals.reduce((sum, d) => sum + (d.value || 0), 0);
           const isOver = dragOverStage === col.stage;
 
           return (
@@ -222,7 +227,7 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                     </h3>
                   </div>
                   <span className={`px-2 py-0.5 rounded-full text-xs font-black border ${col.badge}`}>
-                    {colClients.length}
+                    {colDeals.length}
                   </span>
                 </div>
 
@@ -238,38 +243,36 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
 
               {/* Cards Container */}
               <div className="p-3 space-y-3 flex-1 overflow-y-auto max-h-[640px] custom-scrollbar min-h-[140px]">
-                {colClients.length === 0 ? (
+                {colDeals.length === 0 ? (
                   <div className="h-28 rounded-xl border border-dashed border-white/10 flex flex-col items-center justify-center text-slate-500 text-xs p-3 text-center">
                     <span>Нет сделок на этом этапе</span>
                     <button
-                      onClick={() => onAddNewClientInStage(col.stage)}
+                      onClick={() => onAddNewDealInStage(col.stage)}
                       className="mt-2 text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 text-[11px] cursor-pointer"
                     >
-                      <Plus className="w-3 h-3" /> Добавить
+                      <Plus className="w-3 h-3" /> Добавить сделку
                     </button>
                   </div>
                 ) : (
-                  colClients.map((client) => {
-                    const isDragging = draggedClientId === client.id;
-                    const isFollowUpDue = client.nextFollowUp && client.nextFollowUp <= today;
+                  colDeals.map((deal) => {
+                    const client = clientsById.get(deal.clientId);
+                    const isDragging = draggedDealId === deal.id;
+                    const effectiveFollowUp = deal.nextFollowUp;
+                    const isFollowUpDue = effectiveFollowUp && effectiveFollowUp <= today;
                     const nextStage = getNextStage(col.stage);
                     const prevStage = getPrevStage(col.stage);
-                    const tgUrl = getTelegramUrl(client.telegram);
+                    const tgUrl = client ? getTelegramUrl(client.telegram) : null;
+                    const clientDealsTotal = dealsCountByClient.get(deal.clientId) || 1;
 
-                    const clientActiveProjects = (projects || []).filter((p) => {
-                      const normName = client.name.trim().toLowerCase();
-                      const normCompany = client.company ? client.company.trim().toLowerCase() : '';
-                      const pClient = p.client.trim().toLowerCase();
-                      const isMatch = pClient === normName || (normCompany && pClient === normCompany);
-                      return isMatch && p.status !== 'completed' && p.status !== 'cancelled';
-                    });
-                    const hasActiveProjects = clientActiveProjects.length > 0;
+                    const linkedProject = deal.projectId
+                      ? (projects || []).find((p) => p.id === deal.projectId)
+                      : undefined;
 
                     return (
                       <div
-                        key={client.id}
+                        key={deal.id}
                         draggable
-                        onDragStart={(e) => handleDragStart(e, client)}
+                        onDragStart={(e) => handleDragStart(e, deal)}
                         onDragEnd={handleDragEnd}
                         className={`group p-3.5 rounded-xl border transition-all duration-200 cursor-grab active:cursor-grabbing relative ${
                           isDragging
@@ -277,50 +280,78 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                             : 'bg-slate-900/90 hover:bg-slate-850 border-white/10 hover:border-indigo-500/40 shadow-lg hover:shadow-indigo-500/10'
                         }`}
                       >
-                        {/* Drag Handle & Client Header */}
-                        <div className="flex items-start justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <GripVertical className="w-3.5 h-3.5 text-slate-500 opacity-40 group-hover:opacity-100 shrink-0" />
+                        {/* Drag Handle & Deal Title */}
+                        <div className="flex items-start justify-between gap-2 mb-1.5">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <GripVertical className="w-3.5 h-3.5 mt-0.5 text-slate-500 opacity-40 group-hover:opacity-100 shrink-0" />
                             <div className="min-w-0">
-                              <h4 className="text-xs font-bold text-white group-hover:text-indigo-300 transition-colors truncate">
-                                {client.name}
+                              <h4 className="text-xs font-bold text-white group-hover:text-indigo-300 transition-colors leading-snug">
+                                {deal.title}
                               </h4>
-                              {client.contactPerson && (
-                                <p className="text-[11px] text-slate-400 truncate">
-                                  {client.contactPerson}
-                                </p>
-                              )}
                             </div>
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
                             <button
-                              onClick={() => onEditClient(client)}
+                              onClick={() => onEditDeal(deal)}
                               className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-colors cursor-pointer"
-                              title="Редактировать клиента"
+                              title="Редактировать сделку"
                             >
                               <Edit2 className="w-3 h-3" />
                             </button>
                             <button
-                              onClick={() => onDeleteClient(client.id)}
+                              onClick={() => {
+                                if (window.confirm(`Удалить сделку "${deal.title}"?`)) {
+                                  onDeleteDeal(deal.id);
+                                }
+                              }}
                               className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
-                              title="Удалить клиента"
+                              title="Удалить сделку"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
                           </div>
                         </div>
 
+                        {/* Linked Client / Lead Pill */}
+                        {client ? (
+                          <div className="mb-2 flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-indigo-500/10 border border-indigo-500/20">
+                            <button
+                              type="button"
+                              onClick={() => onEditClient?.(client)}
+                              className="flex items-center gap-1.5 min-w-0 text-left hover:text-indigo-200 transition-colors cursor-pointer"
+                              title="Открыть карточку лида/клиента"
+                            >
+                              <User className="w-3 h-3 text-indigo-400 shrink-0" />
+                              <span className="text-[11px] font-semibold text-indigo-200 truncate">
+                                {client.name}
+                              </span>
+                            </button>
+                            {clientDealsTotal > 1 && (
+                              <span
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-bold shrink-0"
+                                title={`У этого лида всего сделок: ${clientDealsTotal}`}
+                              >
+                                {clientDealsTotal} сд.
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mb-2 text-[11px] text-slate-500 italic">
+                            Лид не найден
+                          </div>
+                        )}
+
                         {/* Deal Value */}
-                        {client.dealValue ? (
+                        {deal.value ? (
                           <div className="mb-2 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-bold text-emerald-300 flex items-center justify-between">
                             <span className="text-[10px] text-emerald-400/80 uppercase font-semibold">Бюджет:</span>
-                            <span>{formatCurrency(client.dealValue)}</span>
+                            <span>{formatCurrency(deal.value)}</span>
                           </div>
                         ) : null}
 
                         {/* Follow-up Reminder Badge */}
-                        {client.nextFollowUp && (
+                        {effectiveFollowUp && (
                           <div
                             className={`mb-2 px-2.5 py-1.5 rounded-lg text-[11px] flex items-center justify-between border ${
                               isFollowUpDue
@@ -339,47 +370,49 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                                 {isFollowUpDue ? 'Касание сегодня!' : 'Контакт:'}
                               </span>
                             </div>
-                            <span className="font-mono font-bold shrink-0">{client.nextFollowUp}</span>
+                            <span className="font-mono font-bold shrink-0">{effectiveFollowUp}</span>
                           </div>
                         )}
 
-                        {/* Contact info: Telegram / Phone / WhatsApp / MAX */}
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 my-2">
-                          {tgUrl && (
-                            <a
-                              href={tgUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="text-cyan-400 hover:text-cyan-300 flex items-center gap-1 truncate hover:underline"
-                            >
-                              <MessageSquare className="w-3 h-3 shrink-0" />
-                              <span className="truncate max-w-[100px]">{formatTelegramHandle(client.telegram)}</span>
-                            </a>
-                          )}
-                          {(client.phone || client.whatsapp || client.max) && (
-                            <div onClick={(e) => e.stopPropagation()}>
-                              <ClientPhoneContact
-                                phone={client.phone}
-                                whatsapp={client.whatsapp}
-                                max={client.max}
-                                compact={true}
-                              />
-                            </div>
-                          )}
-                        </div>
+                        {/* Client Contact Info */}
+                        {client && (tgUrl || client.phone || client.whatsapp || client.max) && (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 my-2">
+                            {tgUrl && (
+                              <a
+                                href={tgUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="text-cyan-400 hover:text-cyan-300 flex items-center gap-1 truncate hover:underline"
+                              >
+                                <MessageSquare className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[100px]">{formatTelegramHandle(client.telegram)}</span>
+                              </a>
+                            )}
+                            {(client.phone || client.whatsapp || client.max) && (
+                              <div onClick={(e) => e.stopPropagation()}>
+                                <ClientPhoneContact
+                                  phone={client.phone}
+                                  whatsapp={client.whatsapp}
+                                  max={client.max}
+                                  compact={true}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {/* Notes Snippet */}
-                        {client.notes && (
+                        {deal.notes && (
                           <p className="text-[11px] text-slate-400 bg-white/[0.02] border border-white/5 p-2 rounded-lg line-clamp-2 my-2">
-                            {client.notes}
+                            {deal.notes}
                           </p>
                         )}
 
                         {/* Tags */}
-                        {client.tags && client.tags.length > 0 && (
+                        {deal.tags && deal.tags.length > 0 && (
                           <div className="flex flex-wrap gap-1 my-2">
-                            {client.tags.map((tag) => (
+                            {deal.tags.map((tag) => (
                               <span
                                 key={tag}
                                 className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-slate-400 border border-white/5"
@@ -390,12 +423,11 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                           </div>
                         )}
 
-                        {/* Actions Footer: Shift Stage + Launch Project Button */}
+                        {/* Actions Footer */}
                         <div className="mt-3 pt-2.5 border-t border-white/5 flex items-center justify-between gap-1.5">
-                          {/* Prev Stage Button */}
                           {prevStage ? (
                             <button
-                              onClick={() => onUpdateClientStage(client.id, prevStage)}
+                              onClick={() => onUpdateDealStage(deal.id, prevStage)}
                               className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-all text-xs cursor-pointer"
                               title="Вернуть на предыдущий этап"
                             >
@@ -405,29 +437,25 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                             <div className="w-6" />
                           )}
 
-                          {/* Quick "Launch Project" button or "In Progress" badge */}
-                          {hasActiveProjects ? (
+                          {linkedProject ? (
                             onOpenProjectDetail ? (
                               <button
-                                onClick={() => onOpenProjectDetail(clientActiveProjects[0].id)}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer truncate max-w-[135px]"
-                                title={`Проект уже в работе: "${clientActiveProjects[0].title}". Нажмите, чтобы открыть в трекере.`}
+                                onClick={() => onOpenProjectDetail(linkedProject.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer truncate max-w-[140px]"
+                                title={`Открыть проект "${linkedProject.title}"`}
                               >
                                 <FolderKanban className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                                <span className="truncate">В работе ({clientActiveProjects.length})</span>
+                                <span className="truncate">{linkedProject.title}</span>
                               </button>
                             ) : (
-                              <span
-                                className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1 truncate"
-                                title="Проект уже запущен в трекере"
-                              >
+                              <span className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1 truncate">
                                 <FolderKanban className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                                <span className="truncate">В работе ({clientActiveProjects.length})</span>
+                                <span className="truncate">В работе</span>
                               </span>
                             )
                           ) : col.stage === 'deal_won' ? (
                             <button
-                              onClick={() => onCreateProjectForClient(client)}
+                              onClick={() => onCreateProjectForDeal(deal, client)}
                               className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-all shadow-md shadow-indigo-600/20 cursor-pointer"
                               title="Сделка закрыта! Запустить рабочий проект в трекере"
                             >
@@ -436,19 +464,18 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                             </button>
                           ) : (
                             <button
-                              onClick={() => onCreateProjectForClient(client)}
+                              onClick={() => onCreateProjectForDeal(deal, client)}
                               className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer"
-                              title="Создать рабочий проект для этого клиента"
+                              title="Создать рабочий проект из этой сделки"
                             >
                               <Rocket className="w-3 h-3 text-indigo-400" />
                               <span>В проект</span>
                             </button>
                           )}
 
-                          {/* Next Stage Button */}
                           {nextStage ? (
                             <button
-                              onClick={() => onUpdateClientStage(client.id, nextStage)}
+                              onClick={() => onUpdateDealStage(deal.id, nextStage)}
                               className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-all text-xs cursor-pointer"
                               title="Передвинуть на следующий этап воронки"
                             >
@@ -464,14 +491,14 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                 )}
               </div>
 
-              {/* Column Footer: Add client in this stage */}
+              {/* Column Footer: Add deal in this stage */}
               <div className="p-2 border-t border-white/5">
                 <button
-                  onClick={() => onAddNewClientInStage(col.stage)}
+                  onClick={() => onAddNewDealInStage(col.stage)}
                   className="w-full py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-slate-400 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Добавить лид</span>
+                  <span>Добавить сделку</span>
                 </button>
               </div>
             </div>

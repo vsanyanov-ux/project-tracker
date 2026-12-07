@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import type { Project, ProjectStatus, Priority, ColorTheme, Payment, Task, ProjectMilestone } from '../types/project';
-import type { Client } from '../types/client';
+import type { Client, Deal } from '../types/client';
 import { DEFAULT_CATEGORIES } from '../types/project';
 import { 
   X, 
@@ -27,6 +27,7 @@ interface ProjectFormModalProps {
   initialProject?: Project | null; // If editing
   existingClients?: Client[];
   prefilledClient?: Client | null;
+  prefilledDeal?: Deal | null;
   onOpenAiSettings?: () => void;
 }
 
@@ -49,6 +50,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
   initialProject,
   existingClients,
   prefilledClient,
+  prefilledDeal,
   onOpenAiSettings
 }) => {
   const isEditing = !!initialProject;
@@ -154,7 +156,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
       setNotes(initialProject.notes || '');
     } else {
       // Reset defaults for new project (e.g. 10 000 budget, 5 000 prepay)
-      setTitle('');
+      setTitle(prefilledDeal ? prefilledDeal.title : '');
       setDescription('');
       setClient(prefilledClient ? prefilledClient.name : '');
       setClientContact(
@@ -168,10 +170,10 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
       setColorTheme('cyan');
       setStartDate(new Date().toISOString().split('T')[0]);
       setDeadline(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
-      setTotalBudget(10000);
-      setPrepayment(5000);
+      setTotalBudget(prefilledDeal?.value && prefilledDeal.value > 0 ? prefilledDeal.value : 10000);
+      setPrepayment(prefilledDeal?.value && prefilledDeal.value > 0 ? Math.round(prefilledDeal.value * 0.5) : 5000);
       setCurrency('₽');
-      setNotes('');
+      setNotes(prefilledDeal?.notes || '');
       setTempTasks([
         'Согласовать ТЗ и структуру',
         'Разработать прототип и UI дизайн',
@@ -179,7 +181,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
         'Тестирование и сдача клиенту'
       ]);
     }
-  }, [initialProject, prefilledClient, isOpen]);
+  }, [initialProject, prefilledClient, prefilledDeal, isOpen]);
 
   const handleClientChange = (name: string) => {
     setClient(name);

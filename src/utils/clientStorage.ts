@@ -1,8 +1,9 @@
-import type { Client, ClientStats, ClientStatus } from '../types/client';
+import type { Client, ClientStats, ClientStatus, Deal, PipelineStage } from '../types/client';
 import type { Project } from '../types/project';
 import { formatTelegramHandle } from './messenger';
 
 const CLIENTS_STORAGE_KEY = 'antigravity_clients_data_v1';
+const DEALS_STORAGE_KEY = 'antigravity_deals_data_v1';
 
 export const getStoredClients = (): Client[] => {
   try {
@@ -21,6 +22,56 @@ export const saveClients = (clients: Client[]): void => {
     localStorage.setItem(CLIENTS_STORAGE_KEY, JSON.stringify(clients));
   } catch (err) {
     console.error('Error saving clients to localStorage:', err);
+  }
+};
+
+function inferClientPipelineStage(client: Client): PipelineStage {
+  if (client.pipelineStage) return client.pipelineStage;
+  if (client.status === 'lead') return 'negotiation';
+  if (client.status === 'dormant') return 'deal_lost';
+  return 'deal_won';
+}
+
+export const getStoredDeals = (clients: Client[] = []): Deal[] => {
+  try {
+    const raw = localStorage.getItem(DEALS_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+
+    // One-time auto-migration from legacy single-deal fields on Client
+    if (clients.length > 0) {
+      const migrated: Deal[] = clients
+        .filter((c) => c.pipelineStage || c.dealValue || c.status === 'lead')
+        .map((c, idx) => ({
+          id: `deal-migrated-${c.id}-${idx}`,
+          clientId: c.id,
+          title: c.company ? `Сделка: ${c.company}` : `Сделка: ${c.name}`,
+          stage: inferClientPipelineStage(c),
+          value: c.dealValue,
+          nextFollowUp: c.nextFollowUp,
+          notes: c.notes,
+          tags: c.tags,
+          createdAt: c.createdAt || new Date().toISOString(),
+          updatedAt: c.updatedAt || new Date().toISOString(),
+        }));
+      localStorage.setItem(DEALS_STORAGE_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+
+    return [];
+  } catch (err) {
+    console.error('Error reading deals from localStorage:', err);
+    return [];
+  }
+};
+
+export const saveDeals = (deals: Deal[]): void => {
+  try {
+    localStorage.setItem(DEALS_STORAGE_KEY, JSON.stringify(deals));
+  } catch (err) {
+    console.error('Error saving deals to localStorage:', err);
   }
 };
 

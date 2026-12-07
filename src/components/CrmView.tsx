@@ -1,10 +1,10 @@
 import { useState, useMemo } from 'react';
-import type { Client, ClientStatus, ClientSortBy, PipelineStage } from '../types/client';
+import type { Client, ClientStatus, ClientSortBy, Deal, PipelineStage } from '../types/client';
 import type { Project } from '../types/project';
 import { calculateClientStats } from '../utils/clientStorage';
 import { formatCurrency } from '../utils/formatters';
 import { getTelegramUrl, formatTelegramHandle } from '../utils/messenger';
-import { CrmPipelineBoard } from './CrmPipelineBoard';
+import { CrmPipelineBoard, PIPELINE_STAGES } from './CrmPipelineBoard';
 import { ClientPhoneContact } from './ClientPhoneContact';
 import {
   Users,
@@ -27,11 +27,13 @@ import {
   CheckCircle2,
   RefreshCw,
   Kanban,
-  LayoutGrid
+  LayoutGrid,
+  Briefcase
 } from 'lucide-react';
 
 interface CrmViewProps {
   clients: Client[];
+  deals: Deal[];
   projects: Project[];
   onOpenNewClient: (initialStage?: PipelineStage) => void;
   onEditClient: (client: Client) => void;
@@ -39,7 +41,11 @@ interface CrmViewProps {
   onCreateProjectForClient: (client: Client) => void;
   onOpenProjectDetail: (projectId: string) => void;
   onSyncFromProjects: () => void;
-  onUpdateClientStage: (clientId: string, newStage: PipelineStage) => void;
+  onOpenNewDeal: (initialStage?: PipelineStage, preselectedClientId?: string) => void;
+  onEditDeal: (deal: Deal) => void;
+  onDeleteDeal: (dealId: string) => void;
+  onUpdateDealStage: (dealId: string, newStage: PipelineStage) => void;
+  onCreateProjectForDeal: (deal: Deal, client?: Client) => void;
   externalSearch?: string;
 }
 
@@ -62,6 +68,7 @@ const AVATAR_GRADIENTS = [
 
 export function CrmView({
   clients,
+  deals,
   projects,
   onOpenNewClient,
   onEditClient,
@@ -69,7 +76,11 @@ export function CrmView({
   onCreateProjectForClient,
   onOpenProjectDetail,
   onSyncFromProjects,
-  onUpdateClientStage,
+  onOpenNewDeal,
+  onEditDeal,
+  onDeleteDeal,
+  onUpdateDealStage,
+  onCreateProjectForDeal,
   externalSearch = ''
 }: CrmViewProps) {
   const [crmSubView, setCrmSubView] = useState<'pipeline' | 'grid'>(() => {
@@ -88,9 +99,26 @@ export function CrmView({
   };
 
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
+  const [selectedClientFilter, setSelectedClientFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<ClientSortBy>('ltv');
 
   const effectiveSearch = externalSearch;
+
+  const clientsById = useMemo(() => {
+    const map = new Map<string, Client>();
+    clients.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [clients]);
+
+  const dealsByClientId = useMemo(() => {
+    const map = new Map<string, Deal[]>();
+    deals.forEach((d) => {
+      const list = map.get(d.clientId) || [];
+      list.push(d);
+      map.set(d.clientId, list);
+    });
+    return map;
+  }, [deals]);
 
   // Compute overall CRM statistics
   const crmStats = useMemo(() => {
@@ -105,18 +133,26 @@ export function CrmView({
       if (stats.activeProjectsCount > 0 || c.status === 'active') {
         totalActiveClients += 1;
       }
-      if (c.nextFollowUp && c.nextFollowUp <= today) {
+      const clientDeals = dealsByClientId.get(c.id) || [];
+      const hasDueDeal = clientDeals.some((d) => d.nextFollowUp && d.nextFollowUp <= today);
+      if ((c.nextFollowUp && c.nextFollowUp <= today) || hasDueDeal) {
         followUpDueCount += 1;
       }
     });
 
+    const activeDealsCount = deals.filter(
+      (d) => d.stage !== 'deal_won' && d.stage !== 'deal_lost'
+    ).length;
+
     return {
       totalClients: clients.length,
+      totalDeals: deals.length,
+      activeDealsCount,
       totalActiveClients,
       totalLtv,
       followUpDueCount
     };
-  }, [clients, projects]);
+  }, [clients, deals, dealsByClientId, projects]);
 
   // Clients with precalculated statistics
   const clientsWithStats = useMemo(() => {
@@ -145,7 +181,9 @@ export function CrmView({
       .filter(({ client: c }) => {
         // Status filter
         if (selectedStatus === 'follow_up') {
-          if (!c.nextFollowUp || c.nextFollowUp > today) return false;
+          const clientDeals = dealsByClientId.get(c.id) || [];
+          const hasDueDeal = clientDeals.some((d) => d.nextFollowUp && d.nextFollowUp <= today);
+          if ((!c.nextFollowUp || c.nextFollowUp > today) && !hasDueDeal) return false;
         } else if (selectedStatus !== 'all' && c.status !== selectedStatus) {
           return false;
         }
@@ -187,7 +225,42 @@ export function CrmView({
         // updatedAt
         return (b.client.updatedAt || '').localeCompare(a.client.updatedAt || '');
       });
-  }, [clientsWithStats, selectedStatus, effectiveSearch, sortBy]);
+  }, [clientsWithStats, dealsByClientId, selectedStatus, effectiveSearch, sortBy]);
+
+  // Filtered Deals for Pipeline Board
+  const filteredDeals = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    return deals.filter((deal) => {
+      const client = clientsById.get(deal.clientId);
+
+      if (selectedClientFilter !== 'all' && deal.clientId !== selectedClientFilter) {
+        return false;
+      }
+
+      if (selectedStatus === 'follow_up') {
+        const isDealDue = deal.nextFollowUp && deal.nextFollowUp <= today;
+        const isClientDue = client?.nextFollowUp && client.nextFollowUp <= today;
+        if (!isDealDue && !isClientDue) return false;
+      } else if (selectedStatus !== 'all') {
+        if (!client || client.status !== selectedStatus) return false;
+      }
+
+      if (effectiveSearch) {
+        const q = effectiveSearch.toLowerCase();
+        const inDealTitle = deal.title.toLowerCase().includes(q);
+        const inDealNotes = (deal.notes || '').toLowerCase().includes(q);
+        const inDealTags = (deal.tags || []).some((t) => t.toLowerCase().includes(q));
+        const inClientName = (client?.name || '').toLowerCase().includes(q);
+        const inClientCompany = (client?.company || '').toLowerCase().includes(q);
+        const inClientContact = (client?.contactPerson || '').toLowerCase().includes(q);
+        if (!inDealTitle && !inDealNotes && !inDealTags && !inClientName && !inClientCompany && !inClientContact) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [deals, clientsById, selectedClientFilter, selectedStatus, effectiveSearch]);
 
   // Helper for initials
   const getInitials = (name: string) => {
@@ -224,7 +297,7 @@ export function CrmView({
           </div>
           <p className="text-[11px] text-slate-400 mt-2 flex items-center gap-1.5">
             <Sparkles className="w-3 h-3 text-indigo-400" />
-            <span>Централизованная клиентская база</span>
+            <span>Активных сделок в воронке: <strong className="text-indigo-300">{crmStats.activeDealsCount}</strong></span>
           </p>
         </div>
 
@@ -417,6 +490,29 @@ export function CrmView({
             </button>
           </div>
 
+          {/* Client Filter (available in pipeline mode) */}
+          {crmSubView === 'pipeline' && clients.length > 0 && (
+            <div className="flex items-center gap-1.5 text-xs text-slate-400 bg-slate-900/60 p-1 rounded-xl border border-white/5">
+              <Users className="w-3.5 h-3.5 ml-1.5 text-indigo-400 shrink-0" />
+              <select
+                value={selectedClientFilter}
+                onChange={(e) => setSelectedClientFilter(e.target.value)}
+                className="bg-transparent text-slate-200 text-xs py-1 pr-2 outline-none cursor-pointer max-w-[160px]"
+                title="Фильтр сделок по лиду / клиенту"
+              >
+                <option value="all" className="bg-slate-900">Все лиды ({clients.length})</option>
+                {clients.map((c) => {
+                  const count = (dealsByClientId.get(c.id) || []).length;
+                  return (
+                    <option key={c.id} value={c.id} className="bg-slate-900">
+                      {c.name} ({count})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
           {/* Sorting (available in grid mode) */}
           {crmSubView === 'grid' && (
             <div className="flex items-center gap-1.5 text-xs text-slate-400 bg-slate-900/60 p-1 rounded-xl border border-white/5">
@@ -445,6 +541,15 @@ export function CrmView({
             <span className="hidden sm:inline">Собрать из проектов</span>
           </button>
 
+          {/* Add Deal Button */}
+          <button
+            onClick={() => onOpenNewDeal(undefined, selectedClientFilter !== 'all' ? selectedClientFilter : undefined)}
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-cyan-600/20 transition-all cursor-pointer"
+          >
+            <Briefcase className="w-4 h-4" />
+            <span>Новая сделка</span>
+          </button>
+
           {/* Add Client Button */}
           <button
             onClick={() => onOpenNewClient()}
@@ -459,13 +564,17 @@ export function CrmView({
       {/* Main Content Area: Pipeline vs Grid */}
       {crmSubView === 'pipeline' ? (
         <CrmPipelineBoard
-          clients={filteredClients.map((fc) => fc.client)}
+          deals={filteredDeals}
+          clients={clients}
           projects={projects}
-          onUpdateClientStage={onUpdateClientStage}
+          onUpdateDealStage={onUpdateDealStage}
+          onEditDeal={onEditDeal}
+          onDeleteDeal={onDeleteDeal}
+          onAddNewDealInStage={(stage) =>
+            onOpenNewDeal(stage, selectedClientFilter !== 'all' ? selectedClientFilter : undefined)
+          }
+          onCreateProjectForDeal={onCreateProjectForDeal}
           onEditClient={onEditClient}
-          onDeleteClient={onDeleteClient}
-          onCreateProjectForClient={onCreateProjectForClient}
-          onAddNewClientInStage={(stage) => onOpenNewClient(stage)}
           onOpenProjectDetail={onOpenProjectDetail}
         />
       ) : filteredClients.length === 0 ? (
@@ -643,6 +752,51 @@ export function CrmView({
                     </div>
                   )}
 
+                  {/* Associated Deals Pill List */}
+                  {(() => {
+                    const clientDeals = dealsByClientId.get(c.id) || [];
+                    if (clientDeals.length === 0) return null;
+                    return (
+                      <div className="my-3">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold block mb-1.5">
+                          Сделки лида ({clientDeals.length}):
+                        </span>
+                        <div className="space-y-1.5">
+                          {clientDeals.slice(0, 3).map((d) => {
+                            const stageDef = PIPELINE_STAGES.find((s) => s.stage === d.stage);
+                            return (
+                              <button
+                                key={d.id}
+                                onClick={() => onEditDeal(d)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800/90 text-[11px] text-slate-200 border border-white/10 hover:border-cyan-400/40 transition-all flex items-center justify-between gap-2 cursor-pointer text-left"
+                                title={`Редактировать сделку "${d.title}"`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <span className="shrink-0">{stageDef?.icon || '📌'}</span>
+                                  <span className="truncate font-medium">{d.title}</span>
+                                </span>
+                                {d.value ? (
+                                  <span className="text-[10px] font-bold text-emerald-400 shrink-0">
+                                    {formatCurrency(d.value)}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-500 shrink-0">
+                                    {stageDef?.title}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                          {clientDeals.length > 3 && (
+                            <span className="text-[10px] text-slate-500 block">
+                              +{clientDeals.length - 3} ещё в воронке
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Associated Projects Pill List */}
                   {matchedProjects.length > 0 && (
                     <div className="my-3">
@@ -702,6 +856,15 @@ export function CrmView({
                         <span>TG</span>
                       </a>
                     )}
+
+                    <button
+                      onClick={() => onOpenNewDeal(undefined, c.id)}
+                      className="px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+                      title="Создать новую сделку для этого лида"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Сделка</span>
+                    </button>
 
                     <button
                       onClick={() => onCreateProjectForClient(c)}

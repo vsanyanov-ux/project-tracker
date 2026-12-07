@@ -29,6 +29,20 @@ export interface Client {
   updatedAt: string;
 }
 
+export interface Deal {
+  id: string;
+  clientId: string;
+  title: string;
+  stage: PipelineStage;
+  value?: number; // Бюджет сделки в рублях
+  nextFollowUp?: string; // YYYY-MM-DD
+  notes?: string;
+  tags?: string[];
+  projectId?: string; // Связь с проектом, если сделка переведена в работу
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ClientStats {
   totalProjectsCount: number;
   activeProjectsCount: number;
