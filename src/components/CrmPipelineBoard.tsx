@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import type { Client, Deal, PipelineStage } from '../types/client';
 import type { Project } from '../types/project';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatDate } from '../utils/formatters';
+import { getFollowUpChannelMeta, getLocalIsoDate, sortFollowUpsDesc } from '../utils/clientStorage';
 import { getTelegramUrl, formatTelegramHandle } from '../utils/messenger';
 import { ClientPhoneContact } from './ClientPhoneContact';
 import {
@@ -16,7 +17,8 @@ import {
   Trash2,
   Clock,
   AlertCircle,
-  User
+  User,
+  History
 } from 'lucide-react';
 
 interface CrmPipelineBoardProps {
@@ -122,7 +124,7 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
 }) => {
   const [draggedDealId, setDraggedDealId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<PipelineStage | null>(null);
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalIsoDate();
 
   const clientsById = useMemo(() => {
     const map = new Map<string, Client>();
@@ -267,6 +269,11 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                     const linkedProject = deal.projectId
                       ? (projects || []).find((p) => p.id === deal.projectId)
                       : undefined;
+                    const sortedFollowUps = sortFollowUpsDesc(deal.followUps);
+                    const latestFollowUp = sortedFollowUps[0];
+                    const latestChannelMeta = latestFollowUp
+                      ? getFollowUpChannelMeta(latestFollowUp.channel)
+                      : null;
 
                     return (
                       <div
@@ -351,26 +358,41 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                         ) : null}
 
                         {/* Follow-up Reminder Badge */}
-                        {effectiveFollowUp && (
+                        {(effectiveFollowUp || deal.nextFollowUpAction) && (
                           <div
-                            className={`mb-2 px-2.5 py-1.5 rounded-lg text-[11px] flex items-center justify-between border ${
+                            className={`mb-2 px-2.5 py-1.5 rounded-lg text-[11px] space-y-1 border ${
                               isFollowUpDue
-                                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 animate-pulse font-bold'
+                                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 font-bold'
                                 : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300'
                             }`}
                             title={isFollowUpDue ? 'Срочно связаться!' : 'Запланирован контакт'}
                           >
-                            <div className="flex items-center gap-1.5 truncate">
-                              {isFollowUpDue ? (
-                                <AlertCircle className="w-3 h-3 text-rose-400 shrink-0" />
-                              ) : (
-                                <Clock className="w-3 h-3 text-indigo-400 shrink-0" />
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 truncate">
+                                {isFollowUpDue ? (
+                                  <AlertCircle className="w-3 h-3 text-rose-400 shrink-0 animate-pulse" />
+                                ) : (
+                                  <Clock className="w-3 h-3 text-indigo-400 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {effectiveFollowUp
+                                    ? isFollowUpDue
+                                      ? 'Касание сегодня!'
+                                      : 'Контакт:'
+                                    : 'Следующий шаг:'}
+                                </span>
+                              </div>
+                              {effectiveFollowUp && (
+                                <span className="font-mono font-bold shrink-0">
+                                  {formatDate(effectiveFollowUp)}
+                                </span>
                               )}
-                              <span className="truncate">
-                                {isFollowUpDue ? 'Касание сегодня!' : 'Контакт:'}
-                              </span>
                             </div>
-                            <span className="font-mono font-bold shrink-0">{effectiveFollowUp}</span>
+                            {deal.nextFollowUpAction && (
+                              <p className="text-[11px] font-medium leading-snug text-white/90 line-clamp-2">
+                                {deal.nextFollowUpAction}
+                              </p>
+                            )}
                           </div>
                         )}
 
@@ -400,6 +422,38 @@ export const CrmPipelineBoard: React.FC<CrmPipelineBoardProps> = ({
                               </div>
                             )}
                           </div>
+                        )}
+
+                        {/* Latest Follow-Up Snippet */}
+                        {latestFollowUp && latestChannelMeta && (
+                          <button
+                            type="button"
+                            onClick={() => onEditDeal(deal)}
+                            className="w-full text-left bg-indigo-500/[0.06] hover:bg-indigo-500/[0.12] border border-indigo-500/20 p-2 rounded-lg my-2 space-y-1 transition-colors cursor-pointer"
+                            title="Открыть историю касаний по сделке"
+                          >
+                            <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <History className="w-3 h-3 text-indigo-400 shrink-0" />
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border font-bold ${latestChannelMeta.badgeClass}`}
+                                >
+                                  {latestChannelMeta.label}
+                                </span>
+                                <span className="text-slate-400 font-mono truncate">
+                                  {formatDate(latestFollowUp.date)}
+                                </span>
+                              </div>
+                              {sortedFollowUps.length > 1 && (
+                                <span className="text-[10px] font-bold text-indigo-300 shrink-0">
+                                  всего {sortedFollowUps.length}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-300 line-clamp-2 leading-snug">
+                              {latestFollowUp.summary}
+                            </p>
+                          </button>
                         )}
 
                         {/* Notes Snippet */}

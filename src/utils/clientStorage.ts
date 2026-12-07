@@ -1,6 +1,85 @@
-import type { Client, ClientStats, ClientStatus, Deal, PipelineStage } from '../types/client';
+import type {
+  Client,
+  ClientStats,
+  ClientStatus,
+  Deal,
+  DealFollowUp,
+  FollowUpChannel,
+  PipelineStage
+} from '../types/client';
 import type { Project } from '../types/project';
 import { formatTelegramHandle } from './messenger';
+
+export interface FollowUpChannelOption {
+  value: FollowUpChannel;
+  label: string;
+  badgeClass: string;
+}
+
+export const FOLLOW_UP_CHANNELS: FollowUpChannelOption[] = [
+  {
+    value: 'max',
+    label: 'MAX',
+    badgeClass: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+  },
+  {
+    value: 'telegram',
+    label: 'Telegram',
+    badgeClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  },
+  {
+    value: 'call',
+    label: 'Звонок',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  },
+  {
+    value: 'whatsapp',
+    label: 'WhatsApp',
+    badgeClass: 'bg-green-500/15 text-green-300 border-green-500/30',
+  },
+  {
+    value: 'meeting',
+    label: 'Встреча',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  },
+  {
+    value: 'email',
+    label: 'Email',
+    badgeClass: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+  },
+  {
+    value: 'other',
+    label: 'Другое',
+    badgeClass: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+  },
+];
+
+export const getFollowUpChannelMeta = (channel: FollowUpChannel): FollowUpChannelOption => {
+  return FOLLOW_UP_CHANNELS.find((c) => c.value === channel) || FOLLOW_UP_CHANNELS[FOLLOW_UP_CHANNELS.length - 1];
+};
+
+export const getLocalIsoDate = (date: Date = new Date()): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+export const addDaysLocalIso = (days: number, baseIso?: string): string => {
+  const base = baseIso ? new Date(`${baseIso}T12:00:00`) : new Date();
+  const target = Number.isNaN(base.getTime()) ? new Date() : base;
+  target.setDate(target.getDate() + days);
+  return getLocalIsoDate(target);
+};
+
+export const sortFollowUpsDesc = (followUps?: DealFollowUp[]): DealFollowUp[] => {
+  if (!followUps || followUps.length === 0) return [];
+  return [...followUps].sort((a, b) => {
+    const byDate = (b.date || '').localeCompare(a.date || '');
+    if (byDate !== 0) return byDate;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+};
 
 const CLIENTS_STORAGE_KEY = 'antigravity_clients_data_v1';
 const DEALS_STORAGE_KEY = 'antigravity_deals_data_v1';

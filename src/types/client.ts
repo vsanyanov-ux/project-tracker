@@ -29,6 +29,23 @@ export interface Client {
   updatedAt: string;
 }
 
+export type FollowUpChannel =
+  | 'max'
+  | 'telegram'
+  | 'call'
+  | 'whatsapp'
+  | 'meeting'
+  | 'email'
+  | 'other';
+
+export interface DealFollowUp {
+  id: string;
+  date: string; // YYYY-MM-DD
+  channel: FollowUpChannel;
+  summary: string;
+  createdAt: string;
+}
+
 export interface Deal {
   id: string;
   clientId: string;
@@ -36,6 +53,8 @@ export interface Deal {
   stage: PipelineStage;
   value?: number; // Бюджет сделки в рублях
   nextFollowUp?: string; // YYYY-MM-DD
+  nextFollowUpAction?: string; // Что нужно сделать на следующем касании
+  followUps?: DealFollowUp[]; // Хронология касаний по сделке
   notes?: string;
   tags?: string[];
   projectId?: string; // Связь с проектом, если сделка переведена в работу

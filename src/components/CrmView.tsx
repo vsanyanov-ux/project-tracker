@@ -249,11 +249,24 @@ export function CrmView({
         const q = effectiveSearch.toLowerCase();
         const inDealTitle = deal.title.toLowerCase().includes(q);
         const inDealNotes = (deal.notes || '').toLowerCase().includes(q);
+        const inNextAction = (deal.nextFollowUpAction || '').toLowerCase().includes(q);
+        const inFollowUps = (deal.followUps || []).some((fu) =>
+          fu.summary.toLowerCase().includes(q)
+        );
         const inDealTags = (deal.tags || []).some((t) => t.toLowerCase().includes(q));
         const inClientName = (client?.name || '').toLowerCase().includes(q);
         const inClientCompany = (client?.company || '').toLowerCase().includes(q);
         const inClientContact = (client?.contactPerson || '').toLowerCase().includes(q);
-        if (!inDealTitle && !inDealNotes && !inDealTags && !inClientName && !inClientCompany && !inClientContact) {
+        if (
+          !inDealTitle &&
+          !inDealNotes &&
+          !inNextAction &&
+          !inFollowUps &&
+          !inDealTags &&
+          !inClientName &&
+          !inClientCompany &&
+          !inClientContact
+        ) {
           return false;
         }
       }
