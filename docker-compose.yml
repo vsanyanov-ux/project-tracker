@@ -1,9 +1,34 @@
 services:
+  project-tracker-api:
+    build: ./server
+    image: project-tracker-api:latest
+    container_name: project-tracker-api
+    restart: unless-stopped
+    environment:
+      - PORT=3001
+      - DB_PATH=/data/tracker.db
+      - API_TOKEN=${TRACKER_API_TOKEN:-}
+    volumes:
+      - tracker_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3001/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   project-tracker:
     build: .
     image: project-tracker:latest
     container_name: project-tracker
     restart: unless-stopped
+    depends_on:
+      - project-tracker-api
     # APP_BIND задаётся в .env: "80" для выделенного VPS
     # или "127.0.0.1:8090" при публикации через хостовый nginx
     ports:
@@ -19,3 +44,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  tracker_data:

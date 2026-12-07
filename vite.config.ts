@@ -23,6 +23,10 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/aitunnel/, ''),
       },
+      '^/api/(health|sync|projects|clients|deals)': {
+        target: 'http://localhost:3001',
+        changeOrigin: true,
+      },
     },
   },
 })

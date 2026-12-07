@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import type { Project, ProjectStatus, FilterOptions, ViewMode, MainTab } from './types/project';
 import type { Client, Deal, PipelineStage } from './types/client';
 import { DEFAULT_CATEGORIES } from './types/project';
@@ -27,6 +27,8 @@ import { ProjectFormModal } from './components/ProjectFormModal';
 import { ClientFormModal } from './components/ClientFormModal';
 import { DealFormModal } from './components/DealFormModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
+import { SyncSettingsModal } from './components/SyncSettingsModal';
+import { getSyncToken, pullSyncData, pushSyncData } from './services/syncApi';
 import { Plus, FolderSearch, CheckCircle } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -91,6 +93,12 @@ export function App() {
   // AI Settings Modal state
   const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
 
+  // Server Sync Modal state
+  const [isSyncSettingsOpen, setIsSyncSettingsOpen] = useState(false);
+  const [hasSyncToken, setHasSyncToken] = useState(() => !!getSyncToken());
+  const isSyncReadyRef = useRef(false);
+  const skipNextPushRef = useRef(false);
+
   // Toast notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -140,7 +148,48 @@ export function App() {
     }
 
     setDeals(loadedDeals);
+    isSyncReadyRef.current = true;
+
+    const token = getSyncToken();
+    if (token) {
+      pullSyncData(token)
+        .then((remote) => {
+          if (remote && Array.isArray(remote.projects) && remote.projects.length > 0) {
+            skipNextPushRef.current = true;
+            setProjects(remote.projects);
+            saveProjects(remote.projects);
+            if (Array.isArray(remote.clients)) {
+              setClients(remote.clients);
+              saveClients(remote.clients);
+            }
+            if (Array.isArray(remote.deals)) {
+              setDeals(remote.deals);
+              saveDeals(remote.deals);
+            }
+          }
+        })
+        .catch((err) => {
+          console.warn('Auto-pull from server failed:', err);
+        });
+    }
   }, []);
+
+  // Debounced auto-push to server when data changes
+  useEffect(() => {
+    if (!isSyncReadyRef.current || !hasSyncToken) return;
+    if (skipNextPushRef.current) {
+      skipNextPushRef.current = false;
+      return;
+    }
+    const token = getSyncToken();
+    if (!token) return;
+    const timer = setTimeout(() => {
+      pushSyncData(token, { projects, clients, deals }).catch((err) => {
+        console.warn('Auto-push to server failed:', err);
+      });
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [projects, clients, deals, hasSyncToken]);
 
   const syncClientsWithDeals = (nextDeals: Deal[], targetClientIds: (string | undefined)[]) => {
     const ids = new Set(targetClientIds.filter((id): id is string => Boolean(id)));
@@ -581,6 +630,8 @@ export function App() {
           archiveCount={archiveCount}
           clientsCount={clients.length}
           onOpenAiSettings={() => setIsAiSettingsOpen(true)}
+          onOpenSyncSettings={() => setIsSyncSettingsOpen(true)}
+          isSyncConnected={hasSyncToken}
         />
 
         {/* Section View: RACI vs Active vs Archive vs CRM */}
@@ -791,6 +842,34 @@ export function App() {
         isOpen={isAiSettingsOpen}
         onClose={() => setIsAiSettingsOpen(false)}
         onSaved={() => showToast('Настройки DeepSeek AI успешно сохранены!')}
+      />
+
+      {/* Server Sync Settings Modal */}
+      <SyncSettingsModal
+        isOpen={isSyncSettingsOpen}
+        onClose={() => setIsSyncSettingsOpen(false)}
+        onTokenChanged={() => setHasSyncToken(!!getSyncToken())}
+        onPushToServer={async (tok) => {
+          await pushSyncData(tok, { projects, clients, deals });
+          showToast('Данные отправлены в SQLite на сервер!');
+        }}
+        onPullFromServer={async (tok) => {
+          const data = await pullSyncData(tok);
+          skipNextPushRef.current = true;
+          if (Array.isArray(data.projects)) {
+            setProjects(data.projects);
+            saveProjects(data.projects);
+          }
+          if (Array.isArray(data.clients)) {
+            setClients(data.clients);
+            saveClients(data.clients);
+          }
+          if (Array.isArray(data.deals)) {
+            setDeals(data.deals);
+            saveDeals(data.deals);
+          }
+          showToast('Данные загружены с сервера!');
+        }}
       />
 
       {/* Floating Toast Notification */}

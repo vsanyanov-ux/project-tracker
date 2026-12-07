@@ -19,7 +19,8 @@ import {
   Layers,
   Users,
   UserPlus,
-  ShieldCheck
+  ShieldCheck,
+  Database
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -39,6 +40,8 @@ interface HeaderProps {
   clientsCount?: number;
   onOpenNewClient?: () => void;
   onOpenAiSettings: () => void;
+  onOpenSyncSettings: () => void;
+  isSyncConnected?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -57,7 +60,9 @@ export const Header: React.FC<HeaderProps> = ({
   archiveCount,
   clientsCount = 0,
   onOpenNewClient,
-  onOpenAiSettings
+  onOpenAiSettings,
+  onOpenSyncSettings,
+  isSyncConnected = false
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -209,6 +214,20 @@ export const Header: React.FC<HeaderProps> = ({
               <RotateCcw className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Server Sync Button */}
+          <button
+            onClick={onOpenSyncSettings}
+            className={`p-2 rounded-xl border transition-all text-xs flex items-center gap-1.5 cursor-pointer ${
+              isSyncConnected
+                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border-white/5'
+            }`}
+            title={isSyncConnected ? 'Синхронизация с сервером активна' : 'Настроить синхронизацию с сервером (SQLite + MCP)'}
+          >
+            <Database className="w-4 h-4" />
+            <span className="hidden xl:inline font-semibold">{isSyncConnected ? 'Sync ON' : 'Sync'}</span>
+          </button>
 
           {/* DeepSeek AI Configuration Button */}
           <button
